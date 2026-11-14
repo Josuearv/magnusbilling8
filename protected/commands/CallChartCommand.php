@@ -611,7 +611,17 @@ class CallChartCommand extends ConsoleCommand
 
     private function isDid()
     {
-        $sql               = "SELECT did, id, id_user, voip_call FROM pkg_did WHERE reserved = 1";
+        $sql = "SELECT d.did, d.id, d.id_user,
+                       COALESCE(
+                           (SELECT dd.voip_call
+                            FROM pkg_did_destination dd
+                            WHERE dd.id_did = d.id AND dd.activated = 1
+                            ORDER BY dd.priority ASC, dd.id ASC
+                            LIMIT 1),
+                           0
+                       ) AS voip_call
+                FROM pkg_did d
+                WHERE d.reserved = 1";
         $this->dids        = Yii::app()->db->createCommand($sql)->queryAll();
         $this->didsNumbers = isset($this->dids[0]) ? array_column($this->dids, 'did') : [];
     }
