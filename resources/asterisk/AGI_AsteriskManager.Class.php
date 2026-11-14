@@ -282,30 +282,44 @@ class AGI_AsteriskManager
                                 $s++;
                             }
                         }
-                    } elseif (count($parameters) == 2) {
-
-                        if ($parameters['Response'] == "Success" && isset($parameters['Message']) && $parameters['Message'] == 'Command output follows') {
-                            // A 'Command output follows' response means there is a muiltiline field that follows.
+                    } elseif (preg_match('/^Output:\s?(.*)$/', $buffer, $outputMatch)) {
+                        if (! isset($parameters['data'])) {
                             $parameters['data'] = '';
-
-                            $buff = fgets($this->socket, 4096);
-
-                            while ($buff !== "\r\n") {
-                                $buff = preg_replace("/^Output:\s*/", "", $buff);
-                                $parameters['data'] .= $buff;
-                                $buff = fgets($this->socket, 4096);
-                            }
-                            if (empty($parameters['data'])) {
-                                $parameters['data'] = preg_replace("/^Output:\s*/", "", $buffer);
-                            }
-                            break;
                         }
+                        $parameters['data'] .= $outputMatch[1] . "\n";
+                        $buffer = trim((string) fgets($this->socket, 4096));
+                        continue;
+                    } elseif (
+                        ($parameters['Response'] ?? '') == "Success" &&
+                        isset($parameters['Message']) &&
+                        $parameters['Message'] == 'Command output follows'
+                    ) {
+                        // Non-Output-prefixed multiline command output fallback
+                        $parameters['data'] = preg_replace("/^Output:\s?/", "", $buffer) . "\n";
+                        $buff               = fgets($this->socket, 4096);
+
+                        while ($buff !== false && $buff !== "\r\n" && $buff !== "\n") {
+                            $buff = preg_replace("/^Output:\s?/", "", $buff);
+                            $parameters['data'] .= $buff;
+                            $buff = fgets($this->socket, 4096);
+                        }
+                        break;
                     }
 
                     // store parameter in $parameters
                     $parameters[substr($buffer, 0, $a)] = substr($buffer, $a + 2);
+                } elseif (
+                    ($parameters['Response'] ?? '') == "Success" &&
+                    isset($parameters['Message']) &&
+                    $parameters['Message'] == 'Command output follows'
+                ) {
+                    if (! isset($parameters['data'])) {
+                        $parameters['data'] = '';
+                    }
+                    $parameters['data'] .= $buffer . "\n";
                 }
-                $buffer = trim(fgets($this->socket, 4096));
+                $line = fgets($this->socket, 4096);
+                $buffer = $line === false ? '' : trim($line);
             }
 
             // process response
@@ -324,10 +338,6 @@ class AGI_AsteriskManager
                     break;
             }
         } while ($type != 'response' && $type != 'message' && ! $timeout);
-
-        if (preg_match("/Output/", $buffer)) {
-            $parameters['data'] .= preg_replace("/Output: /", '', $buffer);
-        }
 
         $this->log("returning from wait_response with with type: $type", 10);
         $this->log('$parmaters: ' . print_r($parameters, true), 10);
@@ -370,14 +380,19 @@ class AGI_AsteriskManager
             $this->port   = $this->config['port'];
         }
 
+        if ($this->connected()) {
+            $this->disconnect();
+        }
+
         // connect the socket
         $errno        = $errstr        = null;
-        $this->socket = stream_socket_client("tcp://" . $this->server . ":" . $this->port, $errno, $errstr, 3);
-        stream_set_timeout($this->socket, 5);
+        $this->socket = @stream_socket_client("tcp://" . $this->server . ":" . $this->port, $errno, $errstr, 3);
         if ( ! $this->socket) {
             restore_error_handler();
             $this->log("Unable to connect to manager {$this->server}:{$this->port} ($errno): $errstr");
+            return false;
         }
+        stream_set_timeout($this->socket, 5);
 
         // read the header
         $str = fgets($this->socket);
@@ -399,7 +414,7 @@ class AGI_AsteriskManager
                 'Events'   => $this->events,
             ],
             false);
-        if ($res['Response'] != 'Success') {
+        if (! is_array($res) || ! isset($res['Response']) || $res['Response'] != 'Success') {
             $this->disconnect();
             restore_error_handler();
             $this->log("Failed to login manager {$this->server}:{$this->port}");
@@ -419,7 +434,10 @@ class AGI_AsteriskManager
         if ($this->connected()) {
             $this->logoff();
         }
-        fclose($this->socket);
+        if (is_resource($this->socket)) {
+            @fclose($this->socket);
+        }
+        $this->socket   = null;
         $this->settings = null;
     }
 

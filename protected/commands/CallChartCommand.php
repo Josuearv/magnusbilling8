@@ -32,7 +32,8 @@ class CallChartCommand extends ConsoleCommand
     public static function syncOnlineCallsNow($minIntervalSeconds = 2)
     {
         $stampFile = '/tmp/mbilling_callonline_sync.stamp';
-        if ($minIntervalSeconds > 0 && is_file($stampFile)) {
+        $isNew     = ! is_file($stampFile);
+        if ($minIntervalSeconds > 0 && ! $isNew) {
             clearstatcache(true, $stampFile);
             $mtime = @filemtime($stampFile);
             if ($mtime !== false && (time() - $mtime) < $minIntervalSeconds) {
@@ -40,6 +41,9 @@ class CallChartCommand extends ConsoleCommand
             }
         }
         @touch($stampFile);
+        if ($isNew) {
+            @chmod($stampFile, 0666);
+        }
         try {
             LoadConfig::syncSystemTimezone();
             $instance        = new self('callchart', null);
@@ -117,14 +121,60 @@ class CallChartCommand extends ConsoleCommand
         if ($modelCampaign === null) {
             $modelCampaign = Campaign::model()->find('name = :key', [':key' => $campaignKey]);
         }
+        if ($modelCampaign === null) {
+            $prefixMatches = Campaign::model()->findAll('name LIKE :prefix', [':prefix' => $campaignKey . '%']);
+            if (is_array($prefixMatches) && count($prefixMatches) === 1) {
+                $modelCampaign = $prefixMatches[0];
+            }
+        }
         $this->campaignsCache[$campaignKey] = $modelCampaign;
         return $modelCampaign;
+    }
+
+    private function parseDurationSeconds($value)
+    {
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return 0;
+        }
+        if (is_numeric($raw)) {
+            return max(0, (int) $raw);
+        }
+        if (preg_match('/^(\d+):(\d{1,2}):(\d{1,2})$/', $raw, $m)) {
+            return ((int) $m[1] * 3600) + ((int) $m[2] * 60) + (int) $m[3];
+        }
+        if (preg_match('/^(\d+):(\d{1,2})$/', $raw, $m)) {
+            return ((int) $m[1] * 60) + (int) $m[2];
+        }
+        return 0;
+    }
+
+    private function findDidByNumber($number)
+    {
+        $number = trim((string) $number);
+        if ($number === '') {
+            return [];
+        }
+        $candidates = [$number];
+        $normalized = ltrim($number, '+');
+        if ($normalized !== $number) {
+            $candidates[] = $normalized;
+        }
+        if (strpos($normalized, '00') === 0) {
+            $candidates[] = substr($normalized, 2);
+        }
+        foreach ($candidates as $candidate) {
+            if ($candidate !== '' && false !== ($key = array_search($candidate, $this->didsNumbers))) {
+                return $this->dids[$key];
+            }
+        }
+        return [];
     }
 
     public function user_cdr_show($calls, $sleepAfter = true)
     {
         @touch('/tmp/mbilling_callonline_sync.stamp');
-        $uniqueid  = null;
+        $uniqueid   = null;
         $totalUp    = 0;
         $totalCalls = 0;
 
@@ -172,7 +222,7 @@ class CallChartCommand extends ConsoleCommand
                 $channel  = trim((string) ($call[0] ?? ''));
 
                 $status       = trim((string) ($call[4] ?? ''));
-                $ringDuration = isset($call[11]) && is_numeric(trim((string) $call[11])) ? (int) trim((string) $call[11]) : 0;
+                $ringDuration = $this->parseDurationSeconds($call[11] ?? 0);
                 if ((preg_match("/Congestion/", $status) || preg_match("/Busy/", $status)) ||
                     (preg_match('/Ring/', $status) && $ringDuration > 60)
                 ) {
@@ -213,7 +263,7 @@ class CallChartCommand extends ConsoleCommand
                 if ($last_app === '' || strtolower($last_app) === 'billing') {
                     $last_app = trim((string) ($call[7] ?? ''));
                 }
-                $cdr       = isset($call[10]) && is_numeric(trim((string) $call[10])) ? (int) trim((string) $call[10]) : 0;
+                $cdr       = $this->parseDurationSeconds($call[10] ?? 0);
                 $originate = $sip_account;
 
                 // Detect MassiveCall (MC!) token across any column or enriched metadata
@@ -237,10 +287,13 @@ class CallChartCommand extends ConsoleCommand
                         ? $modelCampaing->name
                         : $campaignKey;
                     $trunk         = 'Campaign ' . $campaignLabel;
-                    if (($ndiscado === '' || $ndiscado === 's') && ctype_digit($phoneIdPart)) {
-                        $phoneModel = PhoneNumber::model()->findByPk((int) $phoneIdPart);
-                        if ($phoneModel && !empty($phoneModel->number)) {
+                    $phoneModel    = ctype_digit($phoneIdPart) ? PhoneNumber::model()->findByPk((int) $phoneIdPart) : null;
+                    if ($phoneModel) {
+                        if (($ndiscado === '' || $ndiscado === 's') && !empty($phoneModel->number)) {
                             $ndiscado = (string) $phoneModel->number;
+                        }
+                        if (!is_numeric($id_user) && isset($phoneModel->idPhonebook->id_user)) {
+                            $id_user = (int) $phoneModel->idPhonebook->id_user;
                         }
                     }
                     if (empty($uniqueid)) {
@@ -254,9 +307,7 @@ class CallChartCommand extends ConsoleCommand
                         $trunk         = "Campaign " . ($modelCampaing ? $modelCampaing->name : ($campaingName[1] ?? ''));
                         $uniqueid      = $campaingName[2] ?? '';
                     } else {
-                        if (false !== $key = array_search($call[2], $this->didsNumbers)) {
-                            $modelDid = $this->dids[$key];
-                        }
+                        $modelDid = $this->findDidByNumber($call[2] ?? '');
 
                         if (isset($modelDid['id'])) {
                             $id_user = $modelDid['id_user'];
@@ -264,7 +315,7 @@ class CallChartCommand extends ConsoleCommand
                             if ($status == 'Up') {
                                 $callQueue = AsteriskAccess::getCoreShowChannel($channel, null, $call['server']);
                                 if (isset($callQueue['UniqueID'])) {
-                                    $cdr = time() - intval($callQueue['UniqueID']);
+                                    $cdr = max(0, time() - intval($callQueue['UniqueID']));
                                 }
                                 if (isset($callQueue['MEMBERNAME'])) {
                                     $sip_account = substr($callQueue['MEMBERNAME'], 4);
@@ -275,7 +326,7 @@ class CallChartCommand extends ConsoleCommand
                             $trunk   = $ndiscado . ' Queue';
                         }
                     }
-                } elseif (in_array($last_app, ['Dial', 'Mbilling', 'AGI', 'AppDial', 'AppDial2', 'BackGround', 'Playback', 'AMD', 'Wait', 'MixMonitor', 'VoiceMail'], true)) {
+                } else {
 
                     if (preg_match('/^MC\!/', $sip_account) || preg_match('/^MC\!/', trim((string) ($call[1] ?? '')))) {
                         $campaingName  = preg_split('/\!/', trim((string) ($call[1] ?? $sip_account)));
@@ -284,9 +335,8 @@ class CallChartCommand extends ConsoleCommand
                         $trunk         = "Campaign " . ($modelCampaing ? $modelCampaing->name : ($campaingName[1] ?? ''));
                     } else {
                         // Check if it is a DID call
-                        if (false !== $key = array_search($ndiscado, $this->didsNumbers)) {
-                            $modelDid = $this->dids[$key];
-                        } elseif (false !== $key = array_search($ndiscado, $this->sipNames)) {
+                        $modelDid = $this->findDidByNumber($ndiscado);
+                        if (! isset($modelDid['id']) && false !== ($key = array_search($ndiscado, $this->sipNames))) {
                             // Check if it is a call to a SIP account
                             $modelSip = $this->sips[$key];
                         }
@@ -295,7 +345,7 @@ class CallChartCommand extends ConsoleCommand
                             $type    = 'DID';
                             $id_user = isset($modelDid['id_user']) ? $modelDid['id_user'] : null;
 
-                            if ($last_app == 'AGI' || $last_app == 'AppDial2' || $last_app == 'BackGround' || $last_app == 'Playback') {
+                            if (in_array($last_app, ['AGI', 'AppDial2', 'BackGround', 'Playback', 'Read', 'Wait', 'AMD'], true)) {
                                 switch ($modelDid['voip_call'] ?? 0) {
                                     case 2:
                                         $trunk = $originate . ' IVR';
@@ -318,9 +368,9 @@ class CallChartCommand extends ConsoleCommand
                                 }
                             } else {
                                 $trunk      = 'DID Call ' . $modelDid['did'];
-                                $didChannel = AsteriskAccess::getCoreShowChannel($channel);
+                                $didChannel = AsteriskAccess::getCoreShowChannel($channel, null, $call['server']);
                                 if (isset($didChannel['UniqueID'])) {
-                                    $cdr = time() - intval($didChannel['UniqueID']);
+                                    $cdr = max(0, time() - intval($didChannel['UniqueID']));
                                 }
 
                                 if ($des_chan != '<none>') {
@@ -359,7 +409,7 @@ class CallChartCommand extends ConsoleCommand
                                 if ($status == 'Ring' || $status == 'Ringing') {
                                     $sip_account = $originate;
                                 }
-                                if (strlen($sip_account) > 3 && false !== ($key = array_search($originate, $this->sipNames))) {
+                                if ($sip_account !== '' && false !== ($key = array_search($originate, $this->sipNames))) {
                                     $modelSip = Sip::model()->find('name = :key', [':key' => $this->sips[$key]['name']]);
                                 } elseif (strlen($accountcode)) {
                                     $modelSip = Sip::model()->find('accountcode = :key', [':key' => $accountcode]);
@@ -367,15 +417,8 @@ class CallChartCommand extends ConsoleCommand
                                     $modelSip = Sip::model()->find('accountcode = :key OR name = :key', [':key' => trim((string) $call[8])]);
                                 }
 
-                                if (!isset($modelSip->name)) {
-                                    if (preg_match('/^IAX/', strtoupper($channel))) {
-                                        $modelSip = Iax::model()->find('name = :key', [':key' => $originate]);
-                                    } else {
-                                        $callProxy = AsteriskAccess::getCoreShowChannel($channel, null, $call['server']);
-                                        if (!empty($callProxy['X-AUTH-IP'])) {
-                                            $modelSip = Sip::model()->find('host = :key', [':key' => $callProxy['X-AUTH-IP']]);
-                                        }
-                                    }
+                                if (!isset($modelSip->name) && preg_match('/^IAX/', strtoupper($channel))) {
+                                    $modelSip = Iax::model()->find('name = :key', [':key' => $originate]);
                                 }
                             }
 
@@ -389,14 +432,87 @@ class CallChartCommand extends ConsoleCommand
                                     $id_user = (int) $userByAcc->id;
                                 }
                             }
-                        }
 
-                        if ($type == '') {
-                            continue;
+                            if (!is_numeric($id_user)) {
+                                $callProxy = AsteriskAccess::getCoreShowChannel($channel, null, $call['server']);
+                                if (is_array($callProxy) && count($callProxy) > 0) {
+                                    $proxyCampaignId = $callProxy['CAMPAIGN_ID'] ?? '';
+                                    if (ctype_digit((string) $proxyCampaignId)) {
+                                        $proxyCampaign = Campaign::model()->findByPk((int) $proxyCampaignId);
+                                        if ($proxyCampaign) {
+                                            $id_user = (int) $proxyCampaign->id_user;
+                                            $trunk   = 'Campaign ' . $proxyCampaign->name;
+                                        }
+                                    }
+                                    $proxyPhoneId = $callProxy['PHONENUMBER_ID'] ?? '';
+                                    if (ctype_digit((string) $proxyPhoneId)) {
+                                        $proxyPhone = PhoneNumber::model()->findByPk((int) $proxyPhoneId);
+                                        if ($proxyPhone) {
+                                            if (($ndiscado === '' || $ndiscado === 's') && !empty($proxyPhone->number)) {
+                                                $ndiscado = (string) $proxyPhone->number;
+                                            }
+                                            if (!is_numeric($id_user) && isset($proxyPhone->idPhonebook->id_user)) {
+                                                $id_user = (int) $proxyPhone->idPhonebook->id_user;
+                                            }
+                                        }
+                                    }
+                                    if (!is_numeric($id_user) && ctype_digit((string) ($callProxy['IDUSER'] ?? ''))) {
+                                        $id_user = (int) $callProxy['IDUSER'];
+                                    }
+                                    if (!is_numeric($id_user)) {
+                                        $candidateAcc = trim((string) ($callProxy['MB_ACC'] ?? $callProxy['USERNAME'] ?? $callProxy['Accountcode'] ?? $callProxy['accountcode'] ?? ''));
+                                        if ($candidateAcc !== '' && preg_match('/^MC\!/i', $candidateAcc)) {
+                                            $mcParts       = explode('!', $candidateAcc);
+                                            $proxyCamp     = $this->findCampaignByTokenPart($mcParts[1] ?? '');
+                                            if ($proxyCamp) {
+                                                $id_user = (int) $proxyCamp->id_user;
+                                                $trunk   = 'Campaign ' . $proxyCamp->name;
+                                            }
+                                        } elseif ($candidateAcc !== '') {
+                                            $userByVar = User::model()->find('username = :key', [':key' => $candidateAcc]);
+                                            if ($userByVar) {
+                                                $id_user = (int) $userByVar->id;
+                                            } else {
+                                                $sipByVar = Sip::model()->find('name = :key OR accountcode = :key', [':key' => $candidateAcc]);
+                                                if ($sipByVar) {
+                                                    $id_user     = (int) $sipByVar->id_user;
+                                                    $sip_account = $sipByVar->name;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (!is_numeric($id_user) && !empty($callProxy['X-AUTH-IP'])) {
+                                        $sipByIp = Sip::model()->find('host = :key', [':key' => $callProxy['X-AUTH-IP']]);
+                                        if ($sipByIp) {
+                                            $id_user     = (int) $sipByIp->id_user;
+                                            $sip_account = $sipByIp->name;
+                                        }
+                                    }
+                                    if (!is_numeric($id_user) && !empty($callProxy['DIALEDPEERNUMBER'])) {
+                                        $dialedPeer = trim((string) $callProxy['DIALEDPEERNUMBER']);
+                                        $didProxy   = $this->findDidByNumber($dialedPeer);
+                                        if (isset($didProxy['id_user'])) {
+                                            $id_user = (int) $didProxy['id_user'];
+                                            $trunk   = 'DID Call ' . $didProxy['did'];
+                                        } else {
+                                            $sipByPeer = Sip::model()->find('name = :key', [':key' => $dialedPeer]);
+                                            if ($sipByPeer) {
+                                                $id_user     = (int) $sipByPeer->id_user;
+                                                $sip_account = $sipByPeer->name;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if ($trunk === '' && $originate !== '') {
+                                $modelTrunk = Trunk::model()->find('trunkcode = :key', [':key' => $originate]);
+                                if ($modelTrunk) {
+                                    $trunk = $modelTrunk->trunkcode;
+                                }
+                            }
                         }
                     }
-                } else {
-                    continue;
                 }
 
                 if (! is_numeric($id_user)) {
@@ -470,14 +586,20 @@ class CallChartCommand extends ConsoleCommand
 
             echo 'totalUp = ' . $totalUp . ' -> totalCalls = ' . $totalCalls . "\n";
             echo 'this->totalUpCalls = ' . $this->totalUpCalls . ' -> this->totalCalls = ' . $this->totalCalls . "\n";
-            CallOnLine::model()->deleteAll();
+            $transaction = Yii::app()->db->beginTransaction();
+            try {
+                CallOnLine::model()->deleteAll();
 
-            if (count($sql) > 0) {
-
-                $result = CallOnLine::model()->insertCalls($sql);
-                if ($this->debug > 1) {
-                    print_r($result);
+                if (count($sql) > 0) {
+                    $result = CallOnLine::model()->insertCalls($sql);
+                    if ($this->debug > 1) {
+                        print_r($result);
+                    }
                 }
+                $transaction->commit();
+            } catch (Exception $e) {
+                $transaction->rollback();
+                throw $e;
             }
         } else {
             CallOnLine::model()->deleteAll();

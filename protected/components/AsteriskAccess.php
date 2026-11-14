@@ -13,6 +13,7 @@ class AsteriskAccess
     public $nameSuccess = 'success';
 
     private $asmanager;
+    private $connected = false;
     private static $instance;
     private static $config;
 
@@ -33,12 +34,27 @@ class AsteriskAccess
 
     private function connectAsterisk($host, $user, $pass)
     {
+        $this->connected = false;
         if ($host == 'localhost' && file_exists('/etc/asterisk/asterisk2.conf')) {
             $configFile = '/etc/asterisk/asterisk2.conf';
             $array      = parse_ini_file($configFile);
             $host       = $array['host'];
         }
-        $this->asmanager->connect($host, $user, $pass);
+
+        $targetHost = ($host === 'localhost') ? '127.0.0.1' : $host;
+        $this->connected = (bool) $this->asmanager->connect($targetHost, $user, $pass, 'off');
+        if (! $this->connected && $host === 'localhost') {
+            $this->connected = (bool) $this->asmanager->connect('localhost', $user, $pass, 'off');
+        }
+        if (! $this->connected && class_exists('Yii', false)) {
+            Yii::log('AsteriskAccess AMI connection failed for host ' . $host . ' (user: ' . $user . ')', CLogger::LEVEL_WARNING, 'application');
+        }
+        return $this->connected;
+    }
+
+    public function isConnected()
+    {
+        return $this->connected && $this->asmanager->connected();
     }
 
     public function webphoneReadiness()
@@ -915,6 +931,12 @@ class AsteriskAccess
         foreach ($modelServers as $key => $server) {
             $seenChannels = [];
             $ami          = AsteriskAccess::instance($server['host'], $server['username'], $server['password']);
+            if (! $ami->isConnected()) {
+                if (isset($server['id'])) {
+                    Servers::model()->updateByPk($server['id'], ['status' => 2]);
+                }
+                continue;
+            }
 
             $data       = $ami->cdrShowActive();
             $hasCdrData = isset($data['data']) && is_string($data['data']) && strlen(trim($data['data'])) > 0;
@@ -975,14 +997,18 @@ class AsteriskAccess
             $hasConciseData = isset($conciseData['data']) && is_string($conciseData['data']) && strlen(trim($conciseData['data'])) > 0;
 
             if (!$hasCdrData && !$hasConciseData) {
-                if (isset($server['id'])) {
+                if (isset($server['id']) && ! is_array($conciseData)) {
                     Servers::model()->updateByPk($server['id'], ['status' => 2]);
                 }
                 continue;
             }
 
             if ($hasConciseData) {
-                $conciseLines = explode("\n", $conciseData['data']);
+                $conciseLines      = explode("\n", $conciseData['data']);
+                $parsedRows        = [];
+                $keptBridgeIds     = [];
+                $keptDialEndpoints = [];
+
                 foreach ($conciseLines as $cLine) {
                     $cLine = trim($cLine);
                     if ($cLine === '' || strpos($cLine, '!') === false) {
@@ -998,8 +1024,19 @@ class AsteriskAccess
 
                     $parts    = explode('!', $parseLine);
                     $chanName = trim($parts[0] ?? '');
-                    if (!preg_match('/^(SIP|IAX|PJSIP)\//i', $chanName)) {
+                    if (!preg_match('/^(SIP|IAX2?|PJSIP)\//i', $chanName)) {
                         continue;
+                    }
+
+                    // Fallback for MC! tokens with unexpected number of '!' segments (e.g. 2 parts)
+                    if ($mcToken === null && isset($parts[8]) && stripos(trim($parts[8]), 'MC') === 0 && count($parts) >= 14) {
+                        $tailStart = count($parts) - 5;
+                        $mcToken   = implode('!', array_slice($parts, 8, $tailStart - 8));
+                        $parts     = array_merge(
+                            array_slice($parts, 0, 8),
+                            ['__MC_TOKEN__'],
+                            array_slice($parts, $tailStart)
+                        );
                     }
 
                     $context     = trim($parts[1] ?? '');
@@ -1020,14 +1057,62 @@ class AsteriskAccess
                         ? trim($parts[$nParts - 3])
                         : (isset($parts[10]) && is_numeric(trim($parts[10])) ? trim($parts[10]) : '0');
 
-                    $resolvedBridged = ($bridgedTo === '' || $bridgedTo === '(None)') ? '<none>' : $bridgedTo;
-                    if ($resolvedBridged === '<none>' && $appData !== '' && $appData !== '(Outgoing Line)') {
+                    $bridgeKey       = ($bridgedTo !== '' && $bridgedTo !== '(None)' && $bridgedTo !== '<none>') ? $bridgedTo : '';
+                    $resolvedBridged = $bridgeKey === '' ? '<none>' : $bridgedTo;
+                    $dialEndpoint    = '';
+                    if ($appData !== '' && $appData !== '(Outgoing Line)') {
                         if (preg_match('#^(?:PJSIP|SIP|IAX2?)/[^,\s@]+@([^,\s/]+)#i', $appData, $tm)) {
-                            $resolvedBridged = 'PJSIP/' . $tm[1] . '-00000000';
+                            $dialEndpoint = $tm[1];
                         } elseif (preg_match('#^(?:PJSIP|SIP|IAX2?)/([^,\s/]+)#i', $appData, $tm)) {
-                            $resolvedBridged = 'PJSIP/' . $tm[1] . '-00000000';
+                            $dialEndpoint = $tm[1];
                         }
                     }
+                    if ($resolvedBridged === '<none>' && $dialEndpoint !== '') {
+                        $resolvedBridged = 'PJSIP/' . $dialEndpoint . '-00000000';
+                    }
+
+                    $chanEndpoint = '';
+                    if (preg_match('#^(?:PJSIP|SIP|IAX2?)/(.+)-[0-9a-f]+(?:;[12])?$#i', $chanName, $cm)) {
+                        $chanEndpoint = $cm[1];
+                    }
+
+                    $isOutboundBLeg = ($mcToken === null && ($appData === '(Outgoing Line)' || $app === 'AppDial' || $app === 'AppDial2'));
+                    if (! $isOutboundBLeg) {
+                        if ($bridgeKey !== '') {
+                            $keptBridgeIds[$bridgeKey] = true;
+                        }
+                        if ($dialEndpoint !== '') {
+                            $keptDialEndpoints[strtolower($dialEndpoint)] = true;
+                        }
+                    }
+
+                    $parsedRows[] = [
+                        'chanName'        => $chanName,
+                        'chanEndpoint'    => $chanEndpoint,
+                        'context'         => $context,
+                        'exten'           => $exten,
+                        'state'           => $state,
+                        'app'             => $app,
+                        'appData'         => $appData,
+                        'callerId'        => $callerId,
+                        'accountCode'     => $accountCode,
+                        'uniqueId'        => $uniqueId,
+                        'bridgeKey'       => $bridgeKey,
+                        'resolvedBridged' => $resolvedBridged,
+                        'duration'        => $duration,
+                        'mcToken'         => $mcToken,
+                        'isOutboundBLeg'  => $isOutboundBLeg,
+                    ];
+                }
+
+                foreach ($parsedRows as $row) {
+                    $chanName        = $row['chanName'];
+                    $mcToken         = $row['mcToken'];
+                    $accountCode     = $row['accountCode'];
+                    $uniqueId        = $row['uniqueId'];
+                    $exten           = $row['exten'];
+                    $app             = $row['app'];
+                    $resolvedBridged = $row['resolvedBridged'];
 
                     if (isset($seenChannels[$chanName])) {
                         $idx = $seenChannels[$chanName];
@@ -1053,14 +1138,19 @@ class AsteriskAccess
                         continue;
                     }
 
-                    // Skip pure outbound B-legs created by Dial() when they are not campaign originations
-                    if ($mcToken === null && ($appData === '(Outgoing Line)' || $app === 'AppDial' || $app === 'AppDial2')) {
-                        continue;
+                    // Skip duplicate outbound Dial() B-legs only when the originating A-leg is already tracked
+                    if ($row['isOutboundBLeg']) {
+                        $hasParentByBridge   = $row['bridgeKey'] !== '' && isset($keptBridgeIds[$row['bridgeKey']]);
+                        $hasParentByEndpoint = $row['chanEndpoint'] !== '' && isset($keptDialEndpoints[strtolower($row['chanEndpoint'])]);
+                        if ($hasParentByBridge || $hasParentByEndpoint) {
+                            continue;
+                        }
                     }
 
+                    $state           = $row['state'];
                     $normalizedState = ($state === 'Down' || $state === 'Rsrvd') ? 'Ringing' : $state;
                     $normalizedApp   = ($app === '' || $app === '(None)') ? 'AGI' : $app;
-                    $slot1           = $mcToken !== null ? $mcToken : ($accountCode !== '' ? $accountCode : $context);
+                    $slot1           = $mcToken !== null ? $mcToken : ($accountCode !== '' ? $accountCode : $row['context']);
                     $slot8           = $mcToken !== null ? $mcToken : $accountCode;
 
                     $channels[] = [
@@ -1070,12 +1160,12 @@ class AsteriskAccess
                         3          => $normalizedApp,
                         4          => $normalizedState,
                         5          => '(ulaw)',
-                        6          => $callerId,
+                        6          => $row['callerId'],
                         7          => $normalizedApp,
                         8          => $slot8,
                         9          => $resolvedBridged,
-                        10         => $duration,
-                        11         => $duration,
+                        10         => $row['duration'],
+                        11         => $row['duration'],
                         'server'   => $server['host'],
                         'mc_token' => $mcToken,
                         'uniqueid' => $uniqueId,
@@ -1174,27 +1264,40 @@ class AsteriskAccess
     public static function getCoreShowChannel($channel, $agi = null, $server = null)
     {
 
+        $localCredentials = [
+            'host'     => 'localhost',
+            'username' => 'magnus',
+            'password' => 'magnussolution',
+        ];
+        if (! isset($agi->engine) && class_exists('Yii', false)) {
+            $localRow = Yii::app()->db->createCommand(
+                "SELECT username, password FROM pkg_servers WHERE type IN ('asterisk', 'mbilling') AND host IN ('localhost', '127.0.0.1') ORDER BY (type = 'asterisk') DESC, id ASC LIMIT 1"
+            )->queryRow();
+            if (! empty($localRow['username'])) {
+                $localCredentials['username'] = $localRow['username'];
+            }
+            if (! empty($localRow['password'])) {
+                $localCredentials['password'] = $localRow['password'];
+            }
+        }
+
         if ($server == null) {
-            $sql = "SELECT * FROM pkg_servers WHERE type = 'asterisk' AND  status IN (1,4) AND host != 'localhost'";
+            $sql = "SELECT * FROM pkg_servers WHERE type = 'asterisk' AND  status IN (1,4) AND host NOT IN ('localhost', '127.0.0.1')";
             if (isset($agi->engine)) {
                 $modelServers = $agi->query($sql)->fetchAll(PDO::FETCH_ASSOC);
             } else {
                 $modelServers = Yii::app()->db->createCommand($sql)->queryAll();
             }
 
-            array_push($modelServers, [
-                'host'     => 'localhost',
-                'username' => 'magnus',
-                'password' => 'magnussolution',
-            ]);
+            array_push($modelServers, $localCredentials);
         } else {
             if (! is_string($server) || $server === '') {
                 return [];
             }
             // A requested host must be an active configured Asterisk server.
             // Use its own credentials rather than the legacy remote defaults.
-            if ($server === 'localhost') {
-                $modelServers = [['host' => 'localhost', 'username' => 'magnus', 'password' => 'magnussolution']];
+            if ($server === 'localhost' || $server === '127.0.0.1') {
+                $modelServers = [$localCredentials];
             } else {
                 $modelServers = Yii::app()->db->createCommand(
                     "SELECT * FROM pkg_servers WHERE type = 'asterisk' AND status IN (1,4) AND host = :host"
@@ -1202,7 +1305,7 @@ class AsteriskAccess
             }
         }
 
-        $channels = [];
+        $result = [];
         foreach ($modelServers as $key => $server) {
             $data = AsteriskAccess::instance($server['host'], $server['username'], $server['password'])->coreShowChannel($channel);
             if (! isset($data['data']) || strlen($data['data']) < 10 || preg_match("/is not a known channe/", $data['data'])) {
@@ -1213,23 +1316,35 @@ class AsteriskAccess
                 continue;
             }
             $result = [];
-            for ($i = 2; $i < count($linesCallResult); $i++) {
-                if (preg_match("/level 1: /", $linesCallResult[$i])) {
-                    $data = explode("=", substr($linesCallResult[$i], 9));
-                } elseif (preg_match("/: /", $linesCallResult[$i])) {
-                    $data = explode(":", $linesCallResult[$i]);
-                } elseif (preg_match("/=/", $linesCallResult[$i])) {
-                    $data = explode("=", $linesCallResult[$i]);
+            for ($i = 0; $i < count($linesCallResult); $i++) {
+                $rawLine = trim((string) $linesCallResult[$i]);
+                if ($rawLine === '') {
+                    continue;
                 }
-                // echo '<pre>';
-                //print_r($data);
-                $key   = isset($data[0]) ? $data[0] : '';
-                $value = isset($data[1]) ? $data[1] : '';
+                if (preg_match('/^level\s+\d+:\s*([^=]+)=(.*)$/', $rawLine, $lm)) {
+                    $key   = $lm[1];
+                    $value = $lm[2];
+                } elseif (strpos($rawLine, ':') !== false) {
+                    $parts = explode(':', $rawLine, 2);
+                    $key   = $parts[0];
+                    $value = $parts[1];
+                } elseif (strpos($rawLine, '=') !== false) {
+                    $parts = explode('=', $rawLine, 2);
+                    $key   = $parts[0];
+                    $value = $parts[1];
+                } else {
+                    continue;
+                }
+
+                $key = trim($key);
+                if ($key === '') {
+                    continue;
+                }
 
                 if ($key == 'SIPCALLID') {
-                    $result[trim($key)] = AsteriskAccess::instance($server['host'], $server['username'], $server['password'])->sipShowChannel(trim($value));
+                    $result[$key] = AsteriskAccess::instance($server['host'], $server['username'], $server['password'])->sipShowChannel(trim($value));
                 } else {
-                    $result[trim($key)] = trim($value);
+                    $result[$key] = trim($value);
                 }
             }
             break;
