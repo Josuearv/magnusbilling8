@@ -309,22 +309,29 @@ class CampaignAttemptService
     }
 
     /**
-     * Reprocesses used (status = 2) phone numbers back to active (status = 1, try = 0)
-     * for active campaigns with auto_reprocess = 1 when no eligible status = 1 numbers remain.
+     * Reprocesses finished/dialed (status = 2) phone numbers back to active (status = 1, try = 0)
+     * for active campaigns with auto_reprocess = 1 before dialable stock runs dry.
      *
-     * Respects active Campaign Optimizer policies (TEMP_SUSPENDED / ADMIN_RESTRICTED and daily quota)
-     * without using unsafe Yii `t.` table aliases in UPDATE statements.
+     * Maintains a proactive buffer of at least 5 minutes of capacity (max(10, frequency * 5))
+     * so MassiveCall never hits 0 numbers or drops active channels to 0, while excluding numbers
+     * currently in-flight (queued within the last 75s or live in pkg_call_online) and respecting
+     * active Campaign Optimizer policies.
      *
      * @param int|null $onlyCampaignId Optional campaign ID filter
+     * @param int|null $overrideFrequency Optional effective frequency override
      * @return int Total phone number rows reactivated
      */
-    public static function reprocessEligibleCampaigns($onlyCampaignId = null)
+    public static function reprocessEligibleCampaigns($onlyCampaignId = null, $overrideFrequency = null)
     {
         $totalReprocessed = 0;
 
         try {
-            $db = Yii::app()->db;
-            $campSql = "SELECT id, id_user FROM pkg_campaign WHERE status = 1 AND auto_reprocess = 1";
+            if (class_exists('LoadConfig')) {
+                LoadConfig::syncSystemTimezone();
+            }
+
+            $db         = Yii::app()->db;
+            $campSql    = "SELECT id, id_user, frequency FROM pkg_campaign WHERE status = 1 AND auto_reprocess = 1";
             $campParams = [];
             if ($onlyCampaignId !== null && (int) $onlyCampaignId > 0) {
                 $campSql .= " AND id = :onlyCamp";
@@ -343,6 +350,10 @@ class CampaignAttemptService
             foreach ($campaigns as $camp) {
                 $campaignId = (int) $camp['id'];
                 $userId     = (int) $camp['id_user'];
+                $frequency  = ($overrideFrequency !== null && (int) $overrideFrequency > 0)
+                    ? (int) $overrideFrequency
+                    : max(1, (int) ($camp['frequency'] ?? 1));
+                $minBuffer  = max(10, $frequency * 5);
 
                 $pbRows = $db->createCommand(
                     "SELECT id_phonebook FROM pkg_campaign_phonebook WHERE id_campaign = :cid"
@@ -366,27 +377,63 @@ class CampaignAttemptService
 
                 $enforceOptimizer = ($optConfig && in_array($optConfig->mode, ['ACTIVE', 'ENFORCING'], true));
 
+                // Sync timezone so creationdate <= NOW() and local_date match the campaign/system clock
+                if ($optConfig && class_exists('LoadConfig')) {
+                    LoadConfig::syncSystemTimezone($optConfig->timezone ?: null);
+                } elseif ($optConfig && ! empty($optConfig->timezone) && @in_array($optConfig->timezone, timezone_identifiers_list(), true)) {
+                    @date_default_timezone_set($optConfig->timezone);
+                }
+
+                // Repair any status = 1 rows left with try > 0 so MassiveCall does not skip them
+                $db->createCommand(
+                    "UPDATE pkg_phonenumber SET try = 0 WHERE status = 1 AND try > 0 AND id_phonebook IN ({$pbListSql})"
+                )->execute();
+
+                $nowStr         = date('Y-m-d H:i:s');
+                $inflightCutoff = time() - 75;
+                $inflightSql    = "
+                    AND NOT EXISTS (
+                        SELECT 1 FROM pkg_campaign_report r
+                        WHERE r.id_campaign = :cid
+                          AND r.id_phonenumber = p.id
+                          AND r.unix_timestamp >= :inflightCutoff
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM pkg_call_online co
+                        WHERE co.ndiscado = p.number
+                    )";
+
                 if (! $enforceOptimizer) {
-                    $hasPending = $db->createCommand(
-                        "SELECT 1 FROM pkg_phonenumber WHERE status = 1 AND id_phonebook IN ({$pbListSql}) LIMIT 1"
-                    )->queryScalar();
-                    if ($hasPending) {
+                    $dialableCmd = $db->createCommand(
+                        "SELECT COUNT(*) FROM (
+                             SELECT p.id FROM pkg_phonenumber p
+                             WHERE p.status = 1
+                               AND p.try = 0
+                               AND p.creationdate <= :nowStr
+                               AND p.id_phonebook IN ({$pbListSql})
+                             LIMIT {$minBuffer}
+                         ) dialable_buf"
+                    );
+                    $dialableCmd->bindValue(':nowStr', $nowStr, PDO::PARAM_STR);
+                    $dialableCount = (int) $dialableCmd->queryScalar();
+                    if ($dialableCount >= $minBuffer) {
                         continue;
                     }
 
-                    $affected = (int) $db->createCommand(
-                        "UPDATE pkg_phonenumber SET status = 1, try = 0 WHERE status = 2 AND id_phonebook IN ({$pbListSql})"
-                    )->execute();
+                    $updateCmd = $db->createCommand(
+                        "UPDATE pkg_phonenumber p
+                         SET p.status = 1, p.try = 0
+                         WHERE p.status = 2
+                           AND p.id_phonebook IN ({$pbListSql})
+                           {$inflightSql}"
+                    );
+                    $updateCmd->bindValue(':cid', $campaignId, PDO::PARAM_INT);
+                    $updateCmd->bindValue(':inflightCutoff', $inflightCutoff, PDO::PARAM_INT);
+                    $affected = (int) $updateCmd->execute();
                     $totalReprocessed += $affected;
                     continue;
                 }
 
-                // Sync timezone for local_date comparison matching CampaignAttemptService
-                if (class_exists('LoadConfig')) {
-                    LoadConfig::syncSystemTimezone($optConfig->timezone ?: null);
-                } elseif (! empty($optConfig->timezone) && @in_array($optConfig->timezone, timezone_identifiers_list(), true)) {
-                    @date_default_timezone_set($optConfig->timezone);
-                }
                 $localDate = date('Y-m-d');
                 $maxDaily  = max(1, (int) $optConfig->max_daily_attempts);
 
@@ -406,19 +453,24 @@ class CampaignAttemptService
                           AND (d.reserved_count + d.initiated_count) >= :maxDaily
                     )";
 
-                // Only skip reprocess if there is at least one TRULY dialable status=1 number
+                // Only skip reprocess if at least minBuffer truly dialable numbers remain
                 $pendingCmd = $db->createCommand(
-                    "SELECT 1 FROM pkg_phonenumber p
-                     WHERE p.status = 1
-                       AND p.id_phonebook IN ({$pbListSql})
-                       {$exclusionSql}
-                     LIMIT 1"
+                    "SELECT COUNT(*) FROM (
+                         SELECT p.id FROM pkg_phonenumber p
+                         WHERE p.status = 1
+                           AND p.try = 0
+                           AND p.creationdate <= :nowStr
+                           AND p.id_phonebook IN ({$pbListSql})
+                           {$exclusionSql}
+                         LIMIT {$minBuffer}
+                     ) dialable_buf"
                 );
+                $pendingCmd->bindValue(':nowStr', $nowStr, PDO::PARAM_STR);
                 $pendingCmd->bindValue(':cid', $campaignId, PDO::PARAM_INT);
                 $pendingCmd->bindValue(':uid', $userId, PDO::PARAM_INT);
                 $pendingCmd->bindValue(':localDate', $localDate, PDO::PARAM_STR);
                 $pendingCmd->bindValue(':maxDaily', $maxDaily, PDO::PARAM_INT);
-                if ($pendingCmd->queryScalar()) {
+                if ((int) $pendingCmd->queryScalar() >= $minBuffer) {
                     continue;
                 }
 
@@ -427,9 +479,11 @@ class CampaignAttemptService
                      SET p.status = 1, p.try = 0
                      WHERE p.status = 2
                        AND p.id_phonebook IN ({$pbListSql})
+                       {$inflightSql}
                        {$exclusionSql}"
                 );
                 $updateCmd->bindValue(':cid', $campaignId, PDO::PARAM_INT);
+                $updateCmd->bindValue(':inflightCutoff', $inflightCutoff, PDO::PARAM_INT);
                 $updateCmd->bindValue(':uid', $userId, PDO::PARAM_INT);
                 $updateCmd->bindValue(':localDate', $localDate, PDO::PARAM_STR);
                 $updateCmd->bindValue(':maxDaily', $maxDaily, PDO::PARAM_INT);

@@ -22,7 +22,11 @@ class PhoneBooksReprocessCommand extends ConsoleCommand
 {
     public function run($args)
     {
-        $reprocessed = CampaignAttemptService::reprocessEligibleCampaigns();
+        if (class_exists('LoadConfig')) {
+            LoadConfig::syncSystemTimezone();
+        }
+        $onlyCampaignId = isset($args[0]) && ctype_digit((string) $args[0]) ? (int) $args[0] : null;
+        $reprocessed    = CampaignAttemptService::reprocessEligibleCampaigns($onlyCampaignId);
         if ($reprocessed > 0) {
             echo '[' . date('Y-m-d H:i:s') . "] Reprocessed {$reprocessed} phone numbers.\n";
         }

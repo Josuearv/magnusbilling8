@@ -256,9 +256,20 @@ class MassiveCallCommand extends ConsoleCommand
                 continue;
             }
 
+            if (
+                (int) $campaign->auto_reprocess === 1
+                && class_exists('CampaignAttemptService')
+                && method_exists('CampaignAttemptService', 'reprocessEligibleCampaigns')
+            ) {
+                $reprocessedNow = CampaignAttemptService::reprocessEligibleCampaigns((int) $campaign->id, (int) $campaign->frequency);
+                if ($this->debug >= 1 && $reprocessedNow > 0) {
+                    echo "Auto-reprocessed {$reprocessedNow} numbers for campaign {$campaign->name}.\n";
+                }
+            }
+
             $criteria = new CDbCriteria();
             $criteria->addInCondition('id_phonebook', $ids_phone_books);
-            $criteria->addCondition('status = :key AND creationdate < :key1');
+            $criteria->addCondition('status = :key AND creationdate <= :key1');
             $criteria->params[':key']  = 1;
             $criteria->params[':key1'] = date('Y-m-d H:i:s');
             $criteria->limit           = $campaign->frequency;
