@@ -32,7 +32,7 @@ class CampaignResultAdapter
             $timeoutCutoff = date('Y-m-d H:i:s', time() - 60); // 60 segundos sin contestación en spool (.call)
 
             $sql = "SELECT id, attempt_uuid, id_campaign, id_phonenumber, id_user_owner,
-                           original_number, canonical_number, dispatched_at
+                           original_number, canonical_number, dispatched_at, reserved_at
                     FROM pkg_campaign_optimizer_attempt
                     WHERE status = 'DISPATCHED' AND dispatched_at <= :cutoff
                     ORDER BY id ASC
@@ -61,6 +61,8 @@ class CampaignResultAdapter
                 $canonical = $attempt['canonical_number'];
                 $dispatchedAt = $attempt['dispatched_at'];
                 $dispatchedTime = strtotime($dispatchedAt);
+                // El reporte de campaña se inserta al escribir el archivo .call, antes de la hora programada.
+                $reservedTime = ! empty($attempt['reserved_at']) ? strtotime($attempt['reserved_at']) : $dispatchedTime;
 
                 $resolved = false;
 
@@ -73,7 +75,7 @@ class CampaignResultAdapter
                 $reportCmd = Yii::app()->db->createCommand($reportSql);
                 $reportCmd->bindValue(':idCampaign', $idCampaign, PDO::PARAM_INT);
                 $reportCmd->bindValue(':idPhone', $idPhone, PDO::PARAM_INT);
-                $reportCmd->bindValue(':minTime', $dispatchedTime - 10, PDO::PARAM_INT);
+                $reportCmd->bindValue(':minTime', min($reservedTime, $dispatchedTime) - 10, PDO::PARAM_INT);
                 $report = $reportCmd->queryRow();
 
                 if ($report) {

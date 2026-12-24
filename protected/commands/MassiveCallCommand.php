@@ -22,6 +22,16 @@ class MassiveCallCommand extends ConsoleCommand
 {
     public function run($args)
     {
+        try {
+            return $this->dispatch($args);
+        } finally {
+            // Each campaign runs in its own timezone; leave the process as it was.
+            LoadConfig::pinTimezone(null);
+        }
+    }
+
+    private function dispatch($args)
+    {
         $lockPath = sys_get_temp_dir() . '/magnusbilling-campaign-dispatch.lock';
         $lock     = @fopen($lockPath, 'c');
         if ($lock !== false) {
@@ -61,41 +71,53 @@ class MassiveCallCommand extends ConsoleCommand
             $this->debug = 1;
         }
 
-        // Sincronizar zona horaria desde el optimizador de la campaña (si existe) o desde el sistema (/etc/timezone)
-        $preferredTz = null;
+        // Cada campaña se evalúa en la zona horaria de su propia configuración del optimizador.
+        // Las que no tienen configuración usan la zona horaria del sistema.
+        $campaignTimezones = [];
         if (class_exists('CampaignOptimizerConfig')) {
-            $optTzModel = $idCampaign > 0
-                ? CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => $idCampaign])
-                : CampaignOptimizerConfig::model()->find('activated = 1 AND timezone IS NOT NULL AND timezone != ""');
-            if ($optTzModel && ! empty($optTzModel->timezone)) {
-                $preferredTz = $optTzModel->timezone;
+            foreach (CampaignOptimizerConfig::model()->findAll('activated = 1') as $optTzModel) {
+                if (! empty($optTzModel->timezone)) {
+                    $campaignTimezones[(int) $optTzModel->id_campaign] = $optTzModel->timezone;
+                }
             }
         }
-        LoadConfig::syncSystemTimezone($preferredTz);
 
-        $tab_day  = [1 => 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-        $num_day  = date('N');
-        $name_day = $tab_day[$num_day];
+        $tab_day = [1 => 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
-        $filter = 'status = :key AND type = :key  AND ' . $name_day . ' = :key AND startingdate <= :key1 AND expirationdate > :key1
-                        AND  daily_start_time <= :key2 AND daily_stop_time > :key2 AND frequency > 0';
-
-        $params = [
-            ':key'  => 1,
-            ':key1' => date('Y-m-d H:i:s'),
-            ':key2' => date('H:i:s'),
-        ];
-
+        $candidateSql = 'SELECT id FROM pkg_campaign WHERE status = 1 AND type = 1 AND frequency > 0';
         if ($idCampaign > 0) {
-            $filter                .= ' AND id = :id_campaign';
-            $params[':id_campaign'] = $idCampaign;
+            $candidateSql .= ' AND id = :id_campaign';
+        }
+        $candidateSql    .= ' ORDER BY RAND()';
+        $candidateCommand = Yii::app()->db->createCommand($candidateSql);
+        if ($idCampaign > 0) {
+            $candidateCommand->bindValue(':id_campaign', $idCampaign, PDO::PARAM_INT);
         }
 
-        $modelCampaign = Campaign::model()->findAll([
-            'condition' => $filter,
-            'params'    => $params,
-            'order'     => 'RAND()',
-        ]);
+        $modelCampaign = [];
+        foreach ($candidateCommand->queryColumn() as $candidateId) {
+            LoadConfig::pinTimezone($campaignTimezones[(int) $candidateId] ?? null);
+            $name_day = $tab_day[date('N')];
+
+            $candidate = Campaign::model()->find([
+                'condition' => 'id = :id_campaign AND status = :key AND type = :key  AND ' . $name_day . ' = :key AND startingdate <= :key1 AND expirationdate > :key1
+                        AND  daily_start_time <= :key2 AND daily_stop_time > :key2 AND frequency > 0',
+                'params'    => [
+                    ':id_campaign' => (int) $candidateId,
+                    ':key'         => 1,
+                    ':key1'        => date('Y-m-d H:i:s'),
+                    ':key2'        => date('H:i:s'),
+                ],
+            ]);
+            if ($candidate) {
+                $modelCampaign[] = $candidate;
+            }
+        }
+
+        if ($idCampaign > 0) {
+            LoadConfig::pinTimezone($campaignTimezones[$idCampaign] ?? null);
+        }
+        $name_day = $tab_day[date('N')];
 
         if ($idCampaign > 0 && ! isset($modelCampaign[0])) {
             $campaign = Campaign::model()->findByPk($idCampaign);
@@ -159,6 +181,8 @@ class MassiveCallCommand extends ConsoleCommand
         }
 
         foreach ($modelCampaign as $campaign) {
+            LoadConfig::pinTimezone($campaignTimezones[(int) $campaign->id] ?? null);
+
             if ($this->debug >= 1) {
                 echo "SEARCH NUMBER IN CAMPAIGN " . $campaign->name . "\n";
             }
@@ -430,7 +454,7 @@ class MassiveCallCommand extends ConsoleCommand
                             (int) $campaign->id,
                             (int) $phone->id,
                             (int) $id_user,
-                            (string) $destination,
+                            (string) $extension, // número marcado, sin el prefijo de la troncal
                             (int) $idTrunk,
                             $audioVersionId
                         );
@@ -498,7 +522,7 @@ class MassiveCallCommand extends ConsoleCommand
                     AsteriskAccess::generateCallFile($call, $sleepNext);
                     $callsQueued++;
                     if ($attemptId > 0 && class_exists("CampaignAttemptService")) {
-                        CampaignAttemptService::markDispatched($attemptId);
+                        CampaignAttemptService::markDispatched($attemptId, null, null, (int) $sleepNext);
                     }
                 } catch (Exception $e) {
                     if ($attemptId > 0 && class_exists("CampaignAttemptService")) {

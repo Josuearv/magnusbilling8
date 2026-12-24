@@ -19,6 +19,21 @@
  */
 class Loadconfig
 {
+    private static $pinnedTimezone     = null;
+    private static $configuredTimezone = null;
+
+    /**
+     * Keeps PHP and the MariaDB session in $timezone until it is released with null,
+     * even if getConfig() runs again in between. Without a timezone it goes back to
+     * the one configured for the system.
+     */
+    public static function pinTimezone($timezone)
+    {
+        self::$pinnedTimezone = (is_string($timezone) && trim($timezone) !== '') ? trim($timezone) : null;
+
+        return self::syncSystemTimezone(self::$pinnedTimezone ?: self::$configuredTimezone);
+    }
+
     public static function syncSystemTimezone($preferredTz = null)
     {
         $candidates = [];
@@ -71,8 +86,9 @@ class Loadconfig
             $config[$conf->config_group_title][$conf->config_key] = $conf->config_value;
         }
 
-        $configuredTz = $config['global']['timezone'] ?? null;
-        self::syncSystemTimezone($configuredTz);
+        $configuredTz             = $config['global']['timezone'] ?? null;
+        self::$configuredTimezone = $configuredTz;
+        self::syncSystemTimezone(self::$pinnedTimezone ?: $configuredTz);
 
         return $config;
     }

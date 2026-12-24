@@ -93,12 +93,86 @@ function addCampaign($id, $idUser, array $phonebooks, array $extra = [])
     }
 }
 
-function addNumber($id, $idPhonebook, $number, $status)
+function addNumber($id, $idPhonebook, $number, $status, $try = 1)
 {
     run(
-        "INSERT INTO pkg_phonenumber (id, id_phonebook, number, status, try) VALUES (:id, :p, :n, :s, 1)",
-        [':id' => $id, ':p' => $idPhonebook, ':n' => $number, ':s' => $status]
+        // MassiveCall only dials numbers created before "now".
+        "INSERT INTO pkg_phonenumber (id, id_phonebook, number, status, try, creationdate) VALUES (:id, :p, :n, :s, :t, NOW() - INTERVAL 1 DAY)",
+        [':id' => $id, ':p' => $idPhonebook, ':n' => $number, ':s' => $status, ':t' => $try]
     );
+}
+
+/** Plan, rate and trunk so that MassiveCall can route 57... numbers through a trunk with a tech prefix. */
+function addRouting($trunkPrefix)
+{
+    run('SET FOREIGN_KEY_CHECKS = 0');
+    foreach (['pkg_rate', 'pkg_trunk_group_trunk', 'pkg_trunk_group', 'pkg_trunk', 'pkg_provider', 'pkg_prefix', 'pkg_plan'] as $table) {
+        run("DELETE FROM $table");
+    }
+    run('SET FOREIGN_KEY_CHECKS = 1');
+    run("INSERT INTO pkg_plan (id, id_user, name) VALUES (5, 1, 'plan5')");
+    run("INSERT INTO pkg_prefix (id, prefix, destination) VALUES (5, '57', 'Colombia')");
+    run("INSERT INTO pkg_provider (id, provider_name) VALUES (5, 'prov5')");
+    run(
+        "INSERT INTO pkg_trunk (id, id_provider, trunkcode, trunkprefix, removeprefix, host, fromdomain, providertech, providerip, user, secret, allow, link_sms, sms_res, language, status)
+         VALUES (5, 5, 'trunk5', :prefix, '', 'h', '', 'PJSIP', 'h', '', '', 'g729', '', '', '', 1)",
+        [':prefix' => $trunkPrefix]
+    );
+    run("INSERT INTO pkg_trunk_group (id, name, type) VALUES (5, 'group5', 1)");
+    run("INSERT INTO pkg_trunk_group_trunk (id_trunk_group, id_trunk) VALUES (5, 5)");
+    run("INSERT INTO pkg_rate (id_plan, id_trunk_group, id_prefix, status) VALUES (5, 5, 5, 1)");
+    run("UPDATE pkg_user SET id_plan = 5, credit = 100 WHERE id = 1");
+}
+
+function addAudio($idCampaign)
+{
+    @mkdir('/usr/local/src/magnus/sounds', 0777, true);
+    file_put_contents("/usr/local/src/magnus/sounds/idCampaign_$idCampaign.wav", 'RIFF');
+}
+
+function clearSpool()
+{
+    @mkdir('/var/spool/asterisk/outgoing', 0777, true);
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        unlink($file);
+    }
+}
+
+function allDays()
+{
+    return ['monday' => 1, 'tuesday' => 1, 'wednesday' => 1, 'thursday' => 1, 'friday' => 1, 'saturday' => 1, 'sunday' => 1];
+}
+
+/** Two timezones at least four hours apart whose local time is far from midnight. */
+function pickDistantTimezones()
+{
+    $zones = ['America/Bogota', 'Asia/Tokyo', 'Europe/Madrid', 'Asia/Kolkata', 'Pacific/Auckland', 'America/Los_Angeles', 'Asia/Dubai'];
+    $ok    = [];
+    foreach ($zones as $zone) {
+        $now  = new DateTime('now', new DateTimeZone($zone));
+        $hour = (int) $now->format('G');
+        if ($hour >= 2 && $hour <= 21) {
+            $ok[$zone] = $now;
+        }
+    }
+    foreach ($ok as $a => $nowA) {
+        foreach ($ok as $b => $nowB) {
+            $diff = abs((int) $nowA->getOffset() - (int) $nowB->getOffset());
+            if ($diff >= 4 * 3600 && $diff <= 20 * 3600) {
+                return [$a, $b];
+            }
+        }
+    }
+    throw new RuntimeException('No timezone pair available for the test');
+}
+
+function windowAround($zone)
+{
+    $now = new DateTime('now', new DateTimeZone($zone));
+    return [
+        'daily_start_time' => (clone $now)->modify('-1 hour')->format('H:i:s'),
+        'daily_stop_time'  => (clone $now)->modify('+1 hour')->format('H:i:s'),
+    ];
 }
 
 function addOptimizerConfig($idCampaign, $mode = 'ACTIVE', array $extra = [])
@@ -118,10 +192,12 @@ function numberStatus($id)
     return (int) scalar('SELECT status FROM pkg_phonenumber WHERE id = :id', [':id' => $id]);
 }
 
-function runCommand($name)
+function runCommand($name, $argument = '')
 {
     @mkdir('/var/run/magnus', 0777, true);
-    exec('php cron.php ' . escapeshellarg($name) . ' 2>&1', $output, $code);
+    // A stale PID file whose number was reused by another process makes the command exit silently.
+    array_map('unlink', glob('/var/run/magnus/*Pid.php') ?: []);
+    exec('php cron.php ' . escapeshellarg($name) . ($argument !== '' ? ' ' . escapeshellarg($argument) : '') . ' 2>&1', $output, $code);
     return [$code, implode("\n", $output)];
 }
 
@@ -153,6 +229,80 @@ $byStatus = json_decode('[{"type":"numeric","comparison":"eq","value":3,"field":
 check('manual reprocess is refused without a filter', PhoneNumberController::reprocessScope(null) === null && PhoneNumberController::reprocessScope([]) === null);
 check('manual reprocess touches only pending numbers by default', PhoneNumberController::reprocessScope($byBook) === 't.status = 2', var_export(PhoneNumberController::reprocessScope($byBook), true));
 check('manual reprocess never reactivates restricted numbers', PhoneNumberController::reprocessScope($byStatus) === 't.status != 4', var_export(PhoneNumberController::reprocessScope($byStatus), true));
+
+// ---------------------------------------------------------------------------
+// MassiveCall: every campaign is scheduled in its own timezone
+// ---------------------------------------------------------------------------
+resetData();
+list($zoneA, $zoneB) = pickDistantTimezones();
+$wide                = ['startingdate' => '2000-01-01 00:00:00', 'expirationdate' => '2037-01-01 00:00:00', 'type' => 1, 'frequency' => 3];
+addPhonebook(11, 1);
+addPhonebook(12, 1);
+addCampaign(41, 1, [11], array_merge($wide, allDays(), windowAround($zoneA)));
+addCampaign(42, 1, [12], array_merge($wide, allDays(), windowAround($zoneB)));
+addOptimizerConfig(41, 'OBSERVATION', ['timezone' => $zoneA]);
+addOptimizerConfig(42, 'OBSERVATION', ['timezone' => $zoneB]);
+@unlink('/usr/local/src/magnus/sounds/idCampaign_41.wav');
+@unlink('/usr/local/src/magnus/sounds/idCampaign_42.wav');
+
+list($code, $output) = runCommand('MassiveCall', 'log');
+check(
+    "campaigns in $zoneA and $zoneB are both inside their own calling window",
+    strpos($output, 'SEARCH NUMBER IN CAMPAIGN camp41') !== false && strpos($output, 'SEARCH NUMBER IN CAMPAIGN camp42') !== false,
+    $output
+);
+
+// ---------------------------------------------------------------------------
+// MassiveCall: quota uses the dialed number without the trunk prefix,
+// and each attempt is timed from when its call file is scheduled to leave
+// ---------------------------------------------------------------------------
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(13, 1);
+addCampaign(50, 1, [13], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59']));
+addOptimizerConfig(50, 'OBSERVATION', ['enable_audio_rotation' => 0]);
+addAudio(50);
+addNumber(201, 13, '573001230001', 1, 0);
+addNumber(202, 13, '573001230002', 1, 0);
+addNumber(203, 13, '573001230003', 1, 0);
+
+list($code, $output) = runCommand('MassiveCall');
+$callFiles           = glob('/var/spool/asterisk/outgoing/*.call') ?: [];
+$callFileText        = implode("\n", array_map('file_get_contents', $callFiles));
+check('three calls were queued', count($callFiles) === 3, "exit=$code output=[$output]");
+check('the channel still carries the trunk prefix', strpos($callFileText, 'PJSIP/99573001230001@trunk5') !== false, $callFileText);
+
+$storedNumbers = db()->createCommand('SELECT DISTINCT canonical_number FROM pkg_campaign_optimizer_attempt ORDER BY canonical_number')->queryColumn();
+check(
+    'attempts are stored under the number without the trunk prefix',
+    $storedNumbers === ['573001230001', '573001230002', '573001230003'],
+    implode(',', $storedNumbers)
+);
+$quotaNumbers = db()->createCommand('SELECT canonical_number FROM pkg_campaign_optimizer_daily ORDER BY canonical_number')->queryColumn();
+check(
+    'daily quota is counted under the number without the trunk prefix',
+    $quotaNumbers === ['573001230001', '573001230002', '573001230003'],
+    implode(',', $quotaNumbers)
+);
+
+$spread = (int) scalar('SELECT TIMESTAMPDIFF(SECOND, MIN(dispatched_at), MAX(dispatched_at)) FROM pkg_campaign_optimizer_attempt');
+check('dispatch time follows the call file schedule (20 s apart at frequency 3)', $spread >= 38, "spread={$spread}s");
+
+// 65 seconds later: only the first call (scheduled at +1 s) has had its full minute.
+run('UPDATE pkg_campaign_optimizer_attempt SET reserved_at = reserved_at - INTERVAL 65 SECOND, dispatched_at = dispatched_at - INTERVAL 65 SECOND');
+run('UPDATE pkg_campaign_report SET unix_timestamp = unix_timestamp - 65');
+LoadConfig::getConfig();
+CampaignResultAdapter::reconcileDispatchedAttempts(500);
+$byStatus = [];
+foreach (db()->createCommand('SELECT status, COUNT(*) c FROM pkg_campaign_optimizer_attempt GROUP BY status')->queryAll() as $row) {
+    $byStatus[$row['status']] = (int) $row['c'];
+}
+check(
+    'only calls past their own minute are timed out as NOANSWER',
+    ($byStatus['NOANSWER'] ?? 0) === 1 && ($byStatus['DISPATCHED'] ?? 0) === 2,
+    json_encode($byStatus)
+);
 
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);

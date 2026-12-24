@@ -109,12 +109,14 @@ class CampaignAttemptService
      * @param int $attemptId
      * @param string|null $uniqueid
      * @param int|null $idServer
+     * @param int $delaySeconds Segundos hasta que Asterisk tomará el archivo .call (programado a futuro)
      * @return bool
      */
-    public static function markDispatched($attemptId, $uniqueid = null, $idServer = null)
+    public static function markDispatched($attemptId, $uniqueid = null, $idServer = null, $delaySeconds = 0)
     {
         try {
-            $now = date('Y-m-d H:i:s');
+            // dispatched_at es la hora en que la llamada sale de verdad, no la de escritura del archivo.
+            $now = date('Y-m-d H:i:s', time() + max(0, (int) $delaySeconds));
             $attempt = CampaignOptimizerAttempt::model()->findByPk((int) $attemptId);
             if ($attempt) {
                 $localDate = date('Y-m-d', strtotime($attempt->reserved_at));
