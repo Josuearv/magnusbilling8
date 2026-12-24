@@ -51,10 +51,13 @@ class MassiveCallCommand extends ConsoleCommand
     private $roundContext  = [];
 
     /** Active numbers of the phonebooks, phonebook by phonebook and the oldest first (the ix_dial order). */
-    private function pickNumbers(array $phonebooks, $limit)
+    private function pickNumbers(array $phonebooks, $limit, array $exclude = [])
     {
         $criteria = new CDbCriteria();
         $criteria->addInCondition('id_phonebook', $phonebooks);
+        if ($exclude) {
+            $criteria->addNotInCondition('id', $exclude);
+        }
         $criteria->addCondition('status = :key AND creationdate < :key1');
         $criteria->params[':key']  = 1;
         $criteria->params[':key1'] = date('Y-m-d H:i:s');
@@ -68,17 +71,20 @@ class MassiveCallCommand extends ConsoleCommand
      * The numbers a campaign dials in this pass, one by one. Each round is marked as taken
      * (pending, one more try) before its first number is returned. When the optimizer is enforcing
      * and rejected numbers of a round, as many more are picked, so that rejected numbers do not
-     * use up the calls of the minute.
+     * use up the calls of the minute. A number is taken at most once per pass, even if something
+     * else (the reprocess, a manual reactivation) makes it active again while the pass is running.
      *
      * @param PhoneNumber[] $numbers The first round, already picked
      * @param array $context What is passed to the optimizer for every number of the campaign
      */
-    private function numbersToDial(array $numbers, array $phonebooks, $campaign, $idUser, $optConfig, $refill, array $context)
+    private function numbersToDial(array $numbers, array $phonebooks, $idUser, $optConfig, $refill, array $context)
     {
+        $takenInPass = [];
         for ($round = 0; isset($numbers[0]); $round++) {
             $taken = [];
             foreach ($numbers as $phone) {
-                $taken[(int) $phone->id] = (string) $phone->number;
+                $taken[(int) $phone->id]       = (string) $phone->number;
+                $takenInPass[(int) $phone->id] = true;
             }
 
             $criteria = new CDbCriteria();
@@ -89,8 +95,8 @@ class MassiveCallCommand extends ConsoleCommand
             $this->roundContext  = $context;
             if ($optConfig && class_exists('CampaignRestrictionService')) {
                 try {
-                    // One read for the round instead of two per number.
-                    $this->roundContext += CampaignRestrictionService::preloadBatch((int) $campaign->id, (int) $idUser, $taken, date('Y-m-d'));
+                    // What each number already used of its daily limit: one read for the round.
+                    $this->roundContext += CampaignRestrictionService::preloadBatch((int) $idUser, array_values($taken), date('Y-m-d'));
                 } catch (Exception $e) {
                     // Without it every number is looked up on its own, as before.
                 }
@@ -103,7 +109,7 @@ class MassiveCallCommand extends ConsoleCommand
             if (! $refill || $this->roundRejected === 0 || $round >= self::REFILL_ROUNDS) {
                 return;
             }
-            $numbers = $this->pickNumbers($phonebooks, $this->roundRejected);
+            $numbers = $this->pickNumbers($phonebooks, $this->roundRejected, array_keys($takenInPass));
         }
     }
 
@@ -506,7 +512,7 @@ class MassiveCallCommand extends ConsoleCommand
             $batchStartedAt = time();
 
             // Each round is marked as taken (pending, one more try) before its numbers are dialed.
-            foreach ($this->numbersToDial($modelPhoneNumber, $ids_phone_books, $campaign, $id_user, $optConfig, $optEnforced, $attemptContext) as $phone) {
+            foreach ($this->numbersToDial($modelPhoneNumber, $ids_phone_books, $id_user, $optConfig, $optEnforced, $attemptContext) as $phone) {
 
                 $name_number = $phone->name;
                 $destination = $phone->number;

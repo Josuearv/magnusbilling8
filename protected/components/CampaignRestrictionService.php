@@ -20,7 +20,7 @@ class CampaignRestrictionService
     {
         // $context: lo que el llamador ya tiene cargado para todo un lote de la misma campaña.
         // 'config' es la configuración activa (false si no hay) y 'campaign' el modelo de la campaña.
-        // 'states', 'daily' y 'dailyDate' vienen de preloadBatch(); lo que no esté ahí se consulta.
+        // 'daily' y 'dailyDate' vienen de preloadBatch(); lo que no esté ahí se consulta.
         // Antes las restricciones se guardaban con el prefijo de la troncal; se siguen reconociendo.
         $legacyDestination = ($legacyDestination !== null && (string) $legacyDestination !== '') ? (string) $legacyDestination : (string) $destination;
 
@@ -39,14 +39,12 @@ class CampaignRestrictionService
         $maxAttempts = (int) $config->max_daily_attempts;
 
         // 2. Verificar estado de política de la campaña (pkg_campaign_optimizer_state)
-        if ($context !== null && isset($context['states']) && array_key_exists((int) $idPhonenumber, $context['states'])) {
-            $state = $context['states'][(int) $idPhonenumber] ?: null;
-        } else {
-            $state = CampaignOptimizerState::model()->find(
-                'id_campaign = :c AND id_phonenumber = :p',
-                [':c' => (int) $idCampaign, ':p' => (int) $idPhonenumber]
-            );
-        }
+        // Se lee en el momento, no por lote: nada más lo vuelve a comprobar, y un contacto que se
+        // restringe o suspende mientras la pasada marca su ronda no debe recibir la llamada.
+        $state = CampaignOptimizerState::model()->find(
+            'id_campaign = :c AND id_phonenumber = :p',
+            [':c' => (int) $idCampaign, ':p' => (int) $idPhonenumber]
+        );
 
         if ($state) {
             if ($state->policy_status === 'ADMIN_RESTRICTED') {
@@ -159,35 +157,25 @@ class CampaignRestrictionService
     }
 
     /**
-     * Lee de una vez, para un lote de números de la misma campaña, lo que checkEligibility()
-     * consultaría número por número: el estado de política de cada contacto y lo ya usado hoy
-     * de su cupo. El resultado se añade al $context de checkEligibility() y reserveAttempt().
+     * Lee de una vez, para un lote de números del mismo cliente, lo ya usado hoy del cupo diario
+     * de cada uno, que checkEligibility() consultaría número por número. El resultado se añade
+     * al $context de checkEligibility() y reserveAttempt().
      *
-     * @param int $idCampaign
+     * Solo se precarga el cupo, porque después lo decide reserveQuota() de forma atómica. El
+     * estado de política del contacto no tiene esa segunda comprobación y se lee en el momento.
+     *
      * @param int $idUserOwner
-     * @param array $numbers [id de pkg_phonenumber => número]
+     * @param array $numbers Números del lote
      * @param string $localDate Día local de la campaña (Y-m-d)
-     * @return array ['states' => [id => modelo|false], 'daily' => [número canónico => usados|false], 'dailyDate' => string]
+     * @return array ['daily' => [número canónico => usados|false], 'dailyDate' => string]
      */
-    public static function preloadBatch($idCampaign, $idUserOwner, array $numbers, $localDate)
+    public static function preloadBatch($idUserOwner, array $numbers, $localDate)
     {
-        $states = [];
-        $daily  = [];
-        foreach ($numbers as $idPhonenumber => $number) {
-            $states[(int) $idPhonenumber] = false;
-            $canonical                    = CampaignAttemptService::normalizeCanonicalNumber($number);
+        $daily = [];
+        foreach ($numbers as $number) {
+            $canonical = CampaignAttemptService::normalizeCanonicalNumber($number);
             if (ctype_digit((string) $canonical)) {
                 $daily[$canonical] = false;
-            }
-        }
-
-        foreach (array_chunk(array_keys($states), 1000) as $ids) {
-            $criteria = new CDbCriteria();
-            $criteria->addCondition('id_campaign = :campaign');
-            $criteria->params[':campaign'] = (int) $idCampaign;
-            $criteria->addInCondition('id_phonenumber', $ids);
-            foreach (CampaignOptimizerState::model()->findAll($criteria) as $state) {
-                $states[(int) $state->id_phonenumber] = $state;
             }
         }
 
@@ -210,7 +198,7 @@ class CampaignRestrictionService
             }
         }
 
-        return ['states' => $states, 'daily' => $daily, 'dailyDate' => $localDate];
+        return ['daily' => $daily, 'dailyDate' => $localDate];
     }
 
     /**

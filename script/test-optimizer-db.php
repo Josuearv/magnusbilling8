@@ -1065,6 +1065,53 @@ addNumber(9503, 24, '573009500003', 1, 0);
 runCommand('MassiveCall');
 check('a number repeated in the same batch is called once when the daily limit is one', numbersDialed() === ['573009500001', '573009500003'], implode(',', numbersDialed()));
 
+// Things that change while a pass is running. A trigger stands in for the other process: it acts
+// when the pass records its first call.
+function duringThePass($sql)
+{
+    run('DROP TRIGGER IF EXISTS test_during_pass');
+    run("CREATE TRIGGER test_during_pass AFTER INSERT ON pkg_campaign_optimizer_attempt FOR EACH ROW
+         BEGIN
+             IF (SELECT COUNT(*) FROM pkg_campaign_optimizer_attempt) = 1 THEN
+                 $sql;
+             END IF;
+         END");
+}
+
+// The reprocess makes the pending numbers active again while the pass is dialing them.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 4]));
+addAudio(96);
+addOptimizerConfig(96, 'ACTIVE', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 4; $i++) {
+    addNumber(9800 + $i, 24, '57300980000' . $i, 1, 0);
+}
+setState(96, 9801, 'ADMIN_RESTRICTED');
+duringThePass('UPDATE pkg_phonenumber SET status = 1, try = 0 WHERE status = 2');
+runCommand('MassiveCall');
+run('DROP TRIGGER IF EXISTS test_during_pass');
+check('a number made active again during the pass is not called a second time in it', numbersDialed() === ['573009800002', '573009800003', '573009800004'], implode(',', numbersDialed()));
+
+// A contact is restricted, and another suspended, while the pass is dialing its round.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(96);
+addOptimizerConfig(96, 'ACTIVE', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 5; $i++) {
+    addNumber(9900 + $i, 24, '57300990000' . $i, 1, 0);
+}
+duringThePass("INSERT INTO pkg_campaign_optimizer_state (id_campaign, id_phonenumber, policy_status, suspension_expires_at)
+               VALUES (96, 9903, 'ADMIN_RESTRICTED', NULL), (96, 9904, 'TEMP_SUSPENDED', NOW() + INTERVAL 1 DAY)");
+runCommand('MassiveCall');
+run('DROP TRIGGER IF EXISTS test_during_pass');
+check('a contact restricted or suspended while the pass runs is not called by it', numbersDialed() === ['573009900001', '573009900002', '573009900005'], implode(',', numbersDialed()));
+
 // ---------------------------------------------------------------------------
 // MassiveCall: blocked numbers are looked up through the index, with the same rules
 // ---------------------------------------------------------------------------
@@ -1161,7 +1208,7 @@ function statementsOfPass($numbers, $callerid, $mode)
     return [$used, count(glob('/var/spool/asterisk/outgoing/*.call') ?: [])];
 }
 
-foreach ([['without optimizer', '5712345678', null, 5], ['in OBSERVATION', '5712345678', 'OBSERVATION', 6], ['in ACTIVE with a DYNAMIC Caller ID', 'DYNAMIC', 'ACTIVE', 6]] as $case) {
+foreach ([['without optimizer', '5712345678', null, 5], ['in OBSERVATION', '5712345678', 'OBSERVATION', 7], ['in ACTIVE with a DYNAMIC Caller ID', 'DYNAMIC', 'ACTIVE', 7]] as $case) {
     list($small, $smallFiles) = statementsOfPass(20, $case[1], $case[2]);
     list($large, $largeFiles) = statementsOfPass(120, $case[1], $case[2]);
     $perNumber                = ($large - $small) / 100;
