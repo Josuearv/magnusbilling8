@@ -760,6 +760,151 @@ check(
 );
 
 // ---------------------------------------------------------------------------
+// MassiveCall: one minute of calls fits in one minute
+// ---------------------------------------------------------------------------
+/** Queues $numbers calls at $frequency per minute and returns [seconds until the last one leaves, most calls in one second, files]. */
+function paceOf($frequency, $numbers)
+{
+    global $wide;
+    resetData();
+    addRouting('99');
+    clearSpool();
+    addPhonebook(21, 1);
+    addCampaign(90, 1, [21], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => $frequency]));
+    addAudio(90);
+    for ($i = 1; $i <= $numbers; $i++) {
+        addNumber(7000 + $i, 21, '5730077' . sprintf('%05d', $i), 1, 0);
+    }
+    $started = time();
+    runCommand('MassiveCall');
+    clearstatcache();
+    $perSecond = [];
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        $second             = filemtime($file) - $started;
+        $perSecond[$second] = ($perSecond[$second] ?? 0) + 1;
+    }
+
+    return [$perSecond ? max(array_keys($perSecond)) : -1, $perSecond ? max($perSecond) : 0, array_sum($perSecond)];
+}
+
+foreach ([45 => 1, 100 => 2, 150 => 3, 240 => 4] as $frequency => $mostPerSecond) {
+    list($lastSecond, $busiest, $files) = paceOf($frequency, $frequency);
+    check(
+        "at $frequency calls per minute the whole batch leaves within the minute, evenly",
+        $files === $frequency && $lastSecond <= 62 && $lastSecond >= 55 && $busiest <= $mostPerSecond,
+        "files=$files last=+{$lastSecond}s busiest second=$busiest"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// MassiveCall: each number goes out through the trunk of its own route
+// ---------------------------------------------------------------------------
+function channelsQueued()
+{
+    $channels = [];
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        if (preg_match('/^Channel: (.*)$/m', file_get_contents($file), $m)) {
+            $channels[] = trim($m[1]);
+        }
+    }
+    sort($channels);
+    return $channels;
+}
+
+resetData();
+addRouting('99');
+clearSpool();
+// A second destination (52...) whose only trunk is switched off.
+run("INSERT INTO pkg_prefix (id, prefix, destination) VALUES (6, '52', 'Mexico')");
+run("INSERT INTO pkg_trunk (id, id_provider, trunkcode, trunkprefix, removeprefix, host, fromdomain, providertech, providerip, user, secret, allow, link_sms, sms_res, language, status)
+     VALUES (6, 5, 'trunk6', '88', '', 'h', '', 'PJSIP', 'h', '', '', 'g729', '', '', '', 0)");
+run("INSERT INTO pkg_trunk_group (id, name, type) VALUES (6, 'group6', 1)");
+run("INSERT INTO pkg_trunk_group_trunk (id_trunk_group, id_trunk) VALUES (6, 6)");
+run("INSERT INTO pkg_rate (id_plan, id_trunk_group, id_prefix, status) VALUES (5, 6, 6, 1)");
+addPhonebook(22, 1);
+addCampaign(91, 1, [22], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(91);
+addNumber(7101, 22, '573007710001', 1, 0);
+addNumber(7102, 22, '523007710002', 1, 0);
+runCommand('MassiveCall');
+check('a number whose route has no active trunk does not leave through the trunk of the previous number', channelsQueued() === ['PJSIP/99573007710001@trunk5'], implode(',', channelsQueued()));
+
+// A number made active again by hand keeps its count of tries: it gets its second try on its own route.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(22, 1);
+addCampaign(91, 1, [22], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(91);
+addNumber(7103, 22, '573007710003', 1, 1);
+addNumber(7104, 22, '573007710004', 1, 2);
+runCommand('MassiveCall');
+check('a number on its second try is dialed through its own trunk', channelsQueued() === ['PJSIP/99573007710003@trunk5'], implode(',', channelsQueued()));
+check('a number already tried twice is switched off, as before', numberStatus(7104) === 0, (string) numberStatus(7104));
+
+// ---------------------------------------------------------------------------
+// MassiveCall: database work per dialed number
+// ---------------------------------------------------------------------------
+function statements()
+{
+    return (int) db()->createCommand("SHOW GLOBAL STATUS LIKE 'Questions'")->queryRow()['Value'];
+}
+
+/** Statements a pass sends to the database for $numbers numbers. Nothing else uses the test server. */
+function statementsOfPass($numbers, $callerid, $mode)
+{
+    global $wide;
+    resetData();
+    run('DELETE FROM pkg_callerid');
+    addRouting('99');
+    clearSpool();
+    for ($i = 1; $i <= 40; $i++) {
+        run("INSERT INTO pkg_callerid (cid, id_user, activated) VALUES (:cid, 1, 1)", [':cid' => '5711100' . sprintf('%03d', $i)]);
+    }
+    addPhonebook(23, 1);
+    addCampaign(92, 1, [23], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 600, 'callerid' => $callerid]));
+    if ($mode !== null) {
+        addOptimizerConfig(92, $mode, ['enable_audio_rotation' => 0]);
+    }
+    addAudio(92);
+    for ($i = 1; $i <= $numbers; $i++) {
+        addNumber(8000 + $i, 23, '5730088' . sprintf('%05d', $i), 1, 0);
+    }
+    $before = statements();
+    runCommand('MassiveCall');
+    $used = statements() - $before;
+
+    return [$used, count(glob('/var/spool/asterisk/outgoing/*.call') ?: [])];
+}
+
+foreach ([['without optimizer', '5712345678', null, 7], ['in OBSERVATION', '5712345678', 'OBSERVATION', 10], ['in ACTIVE with a DYNAMIC Caller ID', 'DYNAMIC', 'ACTIVE', 10]] as $case) {
+    list($small, $smallFiles) = statementsOfPass(20, $case[1], $case[2]);
+    list($large, $largeFiles) = statementsOfPass(120, $case[1], $case[2]);
+    $perNumber                = ($large - $small) / 100;
+    check(
+        "a campaign {$case[0]} costs at most {$case[3]} statements per dialed number",
+        $smallFiles === 20 && $largeFiles === 120 && $perNumber <= $case[3],
+        "calls=$smallFiles/$largeFiles statements per number=$perNumber"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// MassiveCall: a minute that is skipped or runs long is written to the log
+// ---------------------------------------------------------------------------
+$cronLog  = Yii::app()->getRuntimePath() . '/cron.log';
+$logSize  = file_exists($cronLog) ? filesize($cronLog) : 0;
+$heldLock = fopen(sys_get_temp_dir() . '/magnusbilling-campaign-dispatch.lock', 'c');
+flock($heldLock, LOCK_EX);
+list($code, $output) = runCommand('MassiveCall');
+flock($heldLock, LOCK_UN);
+fclose($heldLock);
+clearstatcache();
+$newLog = file_exists($cronLog) ? (string) file_get_contents($cronLog, false, null, $logSize) : '';
+check('a scheduled pass that finds the previous one still running is logged', $code === 1 && stripos($newLog, 'MassiveCall') !== false && stripos($newLog, 'skipped') !== false, "exit=$code log=[" . substr($newLog, 0, 200) . ']');
+Yii::import('application.commands.MassiveCallCommand');
+check('a pass that leaves no room before the next minute is reported as slow', MassiveCallCommand::isSlowPass(56.0) === true && MassiveCallCommand::isSlowPass(12.5) === false);
+
+// ---------------------------------------------------------------------------
 // Servers already on 8.0.0.16 get the optimizer cron entry and the missing indexes
 // ---------------------------------------------------------------------------
 Yii::import('application.commands.UpdateMysqlCommand');
@@ -793,15 +938,21 @@ if (file_exists('/var/spool/cron/root') || file_exists('/var/spool/cron/crontabs
     $versionBefore = scalar("SELECT config_value FROM pkg_configuration WHERE config_key = 'version'");
     run("UPDATE pkg_configuration SET config_value = '8.0.0.16' WHERE config_key = 'version'");
     run('ALTER TABLE pkg_campaign_optimizer_attempt DROP INDEX idx_att_status_reserved');
+    if ((int) scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'pkg_phonenumber' AND index_name = 'ix_dial'") > 0) {
+        run('ALTER TABLE pkg_phonenumber DROP INDEX ix_dial');
+    }
     runCommand('UpdateMysql');
+    $dialIndex = db()->createCommand("SELECT column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'pkg_phonenumber' AND index_name = 'ix_dial' ORDER BY seq_in_index")->queryColumn();
     $hasIndex = (int) scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'pkg_campaign_optimizer_attempt' AND index_name = 'idx_att_status_reserved'") > 0;
     $versionAfter = scalar("SELECT config_value FROM pkg_configuration WHERE config_key = 'version'");
     if (! $hasIndex) {
         run('ALTER TABLE pkg_campaign_optimizer_attempt ADD KEY idx_att_status_reserved (status, reserved_at)');
     }
     run("UPDATE pkg_configuration SET config_value = :v WHERE config_key = 'version'", [':v' => $versionBefore]);
-    check('a database already on 8.0.0.16 receives the missing index', $hasIndex && $versionAfter === '8.0.0.17', 'index=' . var_export($hasIndex, true) . ' version=' . $versionAfter);
+    check('a database already on 8.0.0.16 receives the missing index', $hasIndex && $versionAfter === '8.0.0.18', 'index=' . var_export($hasIndex, true) . ' version=' . $versionAfter);
+    check('the update adds the index MassiveCall uses to pick numbers', $dialIndex === ['id_phonebook', 'status', 'creationdate'], implode(',', $dialIndex));
 }
+check('a new installation has the index MassiveCall uses to pick numbers', strpos(file_get_contents($root . '/script/database.sql'), 'KEY `ix_dial` (`id_phonebook`,`status`,`creationdate`)') !== false);
 
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);
