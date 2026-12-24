@@ -439,6 +439,19 @@ Al depurar incidencias reportadas en la consola de JavaScript (`F12` > Console),
 
 ---
 
+## 6.1 Pruebas de regresión del backend
+
+Hay dos scripts PHP sin dependencias externas. Ejecutarlos antes de comitear cambios en importación CSV, marcación masiva o Campaign Optimizer:
+
+| Script | Qué cubre | Requisitos |
+| :--- | :--- | :--- |
+| `php script/test-csv-import-sql.php` | Que ni las cabeceras ni el delimitador del CSV lleguen al `LOAD DATA`. | Solo PHP (usa una BD simulada). |
+| `php script/test-optimizer-db.php` | Auto-reproceso, alcance del reproceso manual, zona horaria por campaña, cupo con prefijo de troncal, hora real de despacho, `Reactivar`/`Restringir`. | MariaDB con `script/database.sql` cargado. **Borra filas** de las tablas de campañas: solo arranca si el `dbname` de `/etc/asterisk/res_config_mysql.conf` termina en `_test`. Nunca apuntarlo a producción. |
+
+El segundo ejecuta `cron.php MassiveCall` y `cron.php PhoneBooksReprocess` reales contra esa base y escribe archivos `.call` en `/var/spool/asterisk/outgoing`, así que debe correrse en una máquina sin Asterisk en servicio. No prueba Asterisk, AGI, cobro ni la interfaz.
+
+---
+
 ## 7. Checklist Obligatorio del Agente antes de Finalizar una Tarea
 
 Antes de entregar cualquier cambio al usuario o dar por concluida una tarea, el agente debe verificar cada uno de estos 8 puntos:
