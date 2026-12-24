@@ -969,6 +969,164 @@ foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
 check('two DYNAMIC campaigns in one pass never use the Caller IDs of the other owner', $seen === 16 && $mixed === [], "calls=$seen mixed=" . implode(',', $mixed));
 
 // ---------------------------------------------------------------------------
+// MassiveCall: numbers the optimizer rejects do not use up the calls of the minute
+// ---------------------------------------------------------------------------
+function numbersDialed()
+{
+    $numbers = [];
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        if (preg_match('/^Set:CALLED=(\d+)$/m', file_get_contents($file), $m)) {
+            $numbers[] = $m[1];
+        }
+    }
+    sort($numbers);
+    return $numbers;
+}
+
+function setState($idCampaign, $idPhonenumber, $status, $expiresSql = 'NULL')
+{
+    run(
+        "INSERT INTO pkg_campaign_optimizer_state (id_campaign, id_phonenumber, policy_status, suspension_expires_at) VALUES (:c, :p, :s, $expiresSql)",
+        [':c' => $idCampaign, ':p' => $idPhonenumber, ':s' => $status]
+    );
+}
+
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 5]));
+addAudio(96);
+addOptimizerConfig(96, 'ACTIVE', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 10; $i++) {
+    addNumber(9200 + $i, 24, '5730092000' . sprintf('%02d', $i), 1, 0);
+}
+setState(96, 9201, 'TEMP_SUSPENDED', 'NOW() + INTERVAL 1 DAY');
+setState(96, 9202, 'ADMIN_RESTRICTED');
+setState(96, 9203, 'TEMP_SUSPENDED', 'NOW() + INTERVAL 1 DAY');
+setState(96, 9204, 'TEMP_SUSPENDED', 'NOW() - INTERVAL 1 HOUR'); // already over: the number is called
+list($code, $output) = runCommand('MassiveCall');
+check(
+    'the calls of the minute are completed with other numbers when the optimizer rejects some',
+    numbersDialed() === ['573009200004', '573009200005', '573009200006', '573009200007', '573009200008'],
+    implode(',', numbersDialed()) . " output=[$output]"
+);
+$rejectedRows = db()->createCommand('SELECT status, try FROM pkg_phonenumber WHERE id IN (9201, 9202, 9203) ORDER BY id')->queryAll();
+check(
+    'the rejected numbers wait as pending without a try counted, as before',
+    array_map(function ($r) { return $r['status'] . '/' . $r['try']; }, $rejectedRows) === ['2/0', '2/0', '2/0'],
+    json_encode($rejectedRows)
+);
+check('numbers beyond the calls of the minute stay active', numberStatus(9209) === 1 && numberStatus(9210) === 1, numberStatus(9209) . '/' . numberStatus(9210));
+check('a suspension that is over is lifted when the number is called', stateOf(96, 9204) === 'ELIGIBLE', (string) stateOf(96, 9204));
+
+// A list where the optimizer rejects everything is not walked without end in one pass.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 5]));
+addAudio(96);
+addOptimizerConfig(96, 'ACTIVE', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 40; $i++) {
+    addNumber(9300 + $i, 24, '5730093000' . sprintf('%02d', $i), 1, 0);
+    setState(96, 9300 + $i, 'ADMIN_RESTRICTED');
+}
+runCommand('MassiveCall');
+$walked = (int) scalar('SELECT COUNT(*) FROM pkg_phonenumber WHERE status = 2');
+check('a pass looks for replacements a limited number of times', numbersDialed() === [] && $walked > 5 && $walked <= 20, "calls=" . count(numbersDialed()) . " walked=$walked");
+
+// Without the optimizer enforcing, nothing is rejected and the pass takes exactly its frequency.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 5]));
+addAudio(96);
+addOptimizerConfig(96, 'OBSERVATION', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 10; $i++) {
+    addNumber(9400 + $i, 24, '5730094000' . sprintf('%02d', $i), 1, 0);
+}
+setState(96, 9401, 'ADMIN_RESTRICTED');
+runCommand('MassiveCall');
+check('OBSERVATION still dials what it would have rejected and takes no extra numbers', count(numbersDialed()) === 5 && (int) scalar('SELECT COUNT(*) FROM pkg_phonenumber WHERE status = 2') === 5, implode(',', numbersDialed()));
+
+// The same number twice in one batch: the daily limit still counts both.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(24, 1);
+addCampaign(96, 1, [24], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(96);
+addOptimizerConfig(96, 'ACTIVE', ['enable_audio_rotation' => 0, 'max_daily_attempts' => 1]);
+addNumber(9501, 24, '573009500001', 1, 0);
+addNumber(9502, 24, '573009500001', 1, 0);
+addNumber(9503, 24, '573009500003', 1, 0);
+runCommand('MassiveCall');
+check('a number repeated in the same batch is called once when the daily limit is one', numbersDialed() === ['573009500001', '573009500003'], implode(',', numbersDialed()));
+
+// ---------------------------------------------------------------------------
+// MassiveCall: blocked numbers are looked up through the index, with the same rules
+// ---------------------------------------------------------------------------
+function rowsRead()
+{
+    // Rows the server walked through, by index or by table scan. Nothing else uses the test server.
+    $total = 0;
+    foreach (db()->createCommand("SHOW GLOBAL STATUS WHERE Variable_name IN ('Handler_read_next', 'Handler_read_rnd_next')")->queryAll() as $row) {
+        $total += (int) $row['Value'];
+    }
+    return $total;
+}
+
+resetData();
+addRouting('99');
+clearSpool();
+addUser(2, 'otherClient');
+addPhonebook(25, 1);
+addCampaign(97, 1, [25], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(97);
+addOptimizerConfig(97, 'ACTIVE', ['enable_audio_rotation' => 0]);
+for ($i = 1; $i <= 30; $i++) {
+    addNumber(9600 + $i, 25, '5730096000' . sprintf('%02d', $i), 1, 0);
+}
+run("INSERT INTO pkg_restrict_phone (id_user, number, direction) SELECT 1, CONCAT('5731', LPAD(seq, 8, '0')), 2 FROM seq_1_to_30000");
+run("INSERT INTO pkg_restrict_phone (id_user, number, direction) VALUES
+     (1, '57300960000', 2),      -- a prefix: stops 573009600001 to 573009600009
+     (1, '573009600014', 3),     -- the exact number
+     (1, '99573009600013', 3),   -- stored with the trunk prefix, as older versions did
+     (2, '573009600011', 3),     -- another client's rule: does not apply
+     (1, '573009600012', 1),     -- inbound only: does not apply
+     (1, '5730096000155', 2)     -- longer than the number: does not apply");
+$readBefore = rowsRead();
+runCommand('MassiveCall');
+$read     = rowsRead() - $readBefore;
+$expected = [];
+foreach ([10, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30] as $i) {
+    $expected[] = '5730096000' . $i;
+}
+check('blocked numbers are stopped by prefix, exact number and trunk-prefixed rule, and only by rules that apply', numbersDialed() === $expected, implode(',', numbersDialed()));
+check('looking up blocked numbers does not read the whole block list for every number', $read < 30000, "rows read=$read");
+run('DELETE FROM pkg_restrict_phone');
+
+// A random trunk group keeps spreading the calls over its trunks.
+resetData();
+addRouting('99');
+run("INSERT INTO pkg_trunk (id, id_provider, trunkcode, trunkprefix, removeprefix, host, fromdomain, providertech, providerip, user, secret, allow, link_sms, sms_res, language, status)
+     VALUES (7, 5, 'trunk7', '77', '', 'h', '', 'PJSIP', 'h', '', '', 'g729', '', '', '', 1)");
+run('INSERT INTO pkg_trunk_group_trunk (id_trunk_group, id_trunk) VALUES (5, 7)');
+run('UPDATE pkg_trunk_group SET type = 2 WHERE id = 5');
+clearSpool();
+addPhonebook(25, 1);
+addCampaign(97, 1, [25], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(97);
+for ($i = 1; $i <= 40; $i++) {
+    addNumber(9700 + $i, 25, '5730097000' . sprintf('%02d', $i), 1, 0);
+}
+runCommand('MassiveCall');
+$byTrunk = array_count_values(trunkIdsQueued());
+check('a random trunk group still uses all its trunks within one pass', count(trunkIdsQueued()) === 40 && ($byTrunk[5] ?? 0) >= 5 && ($byTrunk[7] ?? 0) >= 5, json_encode($byTrunk));
+
+// ---------------------------------------------------------------------------
 // MassiveCall: database work per dialed number
 // ---------------------------------------------------------------------------
 function statements()
@@ -1003,7 +1161,7 @@ function statementsOfPass($numbers, $callerid, $mode)
     return [$used, count(glob('/var/spool/asterisk/outgoing/*.call') ?: [])];
 }
 
-foreach ([['without optimizer', '5712345678', null, 7], ['in OBSERVATION', '5712345678', 'OBSERVATION', 10], ['in ACTIVE with a DYNAMIC Caller ID', 'DYNAMIC', 'ACTIVE', 10]] as $case) {
+foreach ([['without optimizer', '5712345678', null, 5], ['in OBSERVATION', '5712345678', 'OBSERVATION', 6], ['in ACTIVE with a DYNAMIC Caller ID', 'DYNAMIC', 'ACTIVE', 6]] as $case) {
     list($small, $smallFiles) = statementsOfPass(20, $case[1], $case[2]);
     list($large, $largeFiles) = statementsOfPass(120, $case[1], $case[2]);
     $perNumber                = ($large - $small) / 100;
