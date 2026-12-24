@@ -220,6 +220,11 @@ class CampaignAudioService
                 return ['rotated' => false, 'reason' => 'OPTIMIZER_NOT_ACTIVE'];
             }
 
+            // En OBSERVATION no se toca el audio de la campaña, ni siquiera con $force.
+            if ($config->mode !== 'ACTIVE' && $config->mode !== 'ENFORCING') {
+                return ['rotated' => false, 'reason' => 'OBSERVATION_MODE'];
+            }
+
             $hasAudioConfig = !empty($config->audio_source_path) && (int) $config->audio_rotation_interval_min > 0;
             if ($config->enable_audio_rotation != 1 && !$hasAudioConfig && !$force) {
                 return ['rotated' => false, 'reason' => 'ROTATION_DISABLED'];

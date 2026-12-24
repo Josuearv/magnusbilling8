@@ -107,7 +107,10 @@ class CampaignScheduleService
             $cmd->bindValue(':maxFreq', (int) $maxFreq, PDO::PARAM_INT);
             $cmd->execute();
 
-            // 4. Aplicar en pkg_campaign directamente
+            // 4. Aplicar en pkg_campaign solo en modo ACTIVE. En OBSERVATION el horario queda
+            //    calculado y registrado, pero la campaña conserva su horario y frecuencia.
+            $applied = ($config->mode === 'ACTIVE' || $config->mode === 'ENFORCING');
+            if ($applied) {
             $updateCampaignSql = "UPDATE pkg_campaign 
                                   SET daily_start_time = :start,
                                       daily_stop_time = :stop,
@@ -121,6 +124,7 @@ class CampaignScheduleService
             $cmdUpdate->bindValue(':maxFreq', (int) $maxFreq, PDO::PARAM_INT);
             $cmdUpdate->bindValue(':id', (int) $idCampaign, PDO::PARAM_INT);
             $cmdUpdate->execute();
+            }
 
             return [
                 'id_campaign' => (int) $idCampaign,
@@ -132,6 +136,7 @@ class CampaignScheduleService
                 'effective_stop' => $effectiveStop,
                 'target_frequency' => (int) $targetFreq,
                 'max_frequency' => (int) $maxFreq,
+                'applied' => $applied,
             ];
         } catch (Exception $e) {
             Yii::log('Error in calculateScheduleForDay: ' . $e->getMessage(), CLogger::LEVEL_ERROR);

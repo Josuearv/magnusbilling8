@@ -169,9 +169,13 @@ class CampaignoptimizerconfigController extends Controller
         }
 
         $result = CampaignAudioService::rotateCampaignAudio($idCampaign, null, true);
-        $msg = !empty($result['rotated'])
-            ? Yii::t('zii', 'Audio rotated to version {tag}.', ['{tag}' => $result['version_tag'] ?? ''])
-            : Yii::t('zii', 'Could not rotate audio: {reason}', ['{reason}' => $result['reason'] ?? 'unknown']);
+        if (!empty($result['rotated'])) {
+            $msg = Yii::t('zii', 'Audio rotated to version {tag}.', ['{tag}' => $result['version_tag'] ?? '']);
+        } elseif (($result['reason'] ?? '') === 'OBSERVATION_MODE') {
+            $msg = Yii::t('zii', 'The optimizer is in OBSERVATION mode for this campaign and does not change its audio. Switch it to ACTIVE to rotate audios.');
+        } else {
+            $msg = Yii::t('zii', 'Could not rotate audio: {reason}', ['{reason}' => $result['reason'] ?? 'unknown']);
+        }
         echo json_encode([
             'success' => !empty($result['rotated']),
             'version_tag' => $result['version_tag'] ?? '',

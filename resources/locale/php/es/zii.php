@@ -787,6 +787,7 @@ return array(
     'Please apply a filter before reprocessing.' => 'Aplique un filtro antes de reprocesar.',
     'Number {num} was not found in the phonebooks of this campaign.' => 'El número {num} no está en las agendas de esta campaña.',
     'Campaign is required' => 'Falta la campaña.',
+    'The optimizer is in OBSERVATION mode for this campaign and does not change its audio. Switch it to ACTIVE to rotate audios.' => 'El optimizador está en modo OBSERVATION (Monitoreo) para esta campaña y no cambia su audio. Páselo a ACTIVE para rotar audios.',
     'Red' => 'Rojo',
     'Redirected to new destination' => 'Redirigido a un nuevo destino',
     'Refill' => 'Recarga',
