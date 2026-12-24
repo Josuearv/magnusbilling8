@@ -207,6 +207,28 @@ class PhoneNumberController extends Controller
         return [['key' => 'id_phonebook', 'value' => $values['id_phonebook']]];
     }
 
+    /**
+     * Which numbers a manual reprocess may reactivate, on top of the grid filter.
+     * Returns null when there is no filter: reprocessing every visible number is refused.
+     * Without a status filter only pending numbers (2) are touched; with one, the
+     * chosen statuses are respected except restricted numbers (4).
+     */
+    public static function reprocessScope($decodedFilter)
+    {
+        if (! is_array($decodedFilter) || count($decodedFilter) === 0) {
+            return null;
+        }
+
+        foreach ($decodedFilter as $f) {
+            $field = is_object($f) && isset($f->field) ? (string) $f->field : '';
+            if ($field === 'status' || $field === 't.status') {
+                return 't.status != 4';
+            }
+        }
+
+        return 't.status = 2';
+    }
+
     public function actionReprocesar()
     {
         $module = $this->instanceModel->getModule();
@@ -218,9 +240,17 @@ class PhoneNumberController extends Controller
 
         $rawFilter = isset($_POST['filter']) ? trim((string) $_POST['filter']) : '';
         $decoded   = $rawFilter !== '' ? json_decode($rawFilter) : null;
-        $condition = ($decoded && is_array($decoded) && count($decoded) > 0)
-            ? $this->createCondition($decoded)
-            : 't.status != 1';
+        $scope     = self::reprocessScope($decoded);
+
+        if ($scope === null) {
+            echo json_encode([
+                $this->nameSuccess => false,
+                $this->nameMsg     => Yii::t('zii', 'Please apply a filter before reprocessing.'),
+            ]);
+            exit;
+        }
+
+        $condition = '(' . $this->createCondition($decoded) . ') AND ' . $scope;
 
         $this->filter = $this->extraFilter($condition);
 

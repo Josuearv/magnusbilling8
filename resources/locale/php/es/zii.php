@@ -784,6 +784,7 @@ return array(
     'Record to be deleted is related to another. Technical information => ' => 'Información técnica => El registro que se va a eliminar está relacionado con otro',
     'Record to be listed there. Technical information => ' => 'Información técnica => O registro está listado',
     'Records updated with success.' => 'Registros actualizados con éxito. ',
+    'Please apply a filter before reprocessing.' => 'Aplique un filtro antes de reprocesar.',
     'Red' => 'Rojo',
     'Redirected to new destination' => 'Redirigido a un nuevo destino',
     'Refill' => 'Recarga',
