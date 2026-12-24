@@ -5,6 +5,8 @@
  */
 class CSVInterpreter
 {
+    const ALLOWED_DELIMITERS = [',', ';', "\t", '|'];
+
     private $filename;
     private $errors = [];
     private $delimiter;
@@ -23,8 +25,9 @@ class CSVInterpreter
                     $trimmed = substr($trimmed, 3);
                 }
 
-                // Auto-detect delimiter if 'auto', empty, or default
-                if (empty($delimiter) || $delimiter === 'auto') {
+                // Auto-detect delimiter if 'auto', empty, or anything outside the allowed list.
+                // The value comes from the request and ends up inside a SQL string literal.
+                if (! in_array($delimiter, self::ALLOWED_DELIMITERS, true)) {
                     $countSemicolon = substr_count($trimmed, ';');
                     $countComma     = substr_count($trimmed, ',');
                     $countTab       = substr_count($trimmed, "\t");

@@ -9,7 +9,8 @@ class CSVActiveRecorder
     private $data;
     private $model;
     private $errors = [];
-    private $aditionalParams;
+    private $headerColumns = [];
+    private $additionalParams;
 
     public function __construct(array $data, $model, $additionalParams = [])
     {
@@ -28,6 +29,7 @@ class CSVActiveRecorder
         $columns = $this->translateColumns();
 
         if ($this->validateColumns($columns) && count($this->errors) <= 0) {
+            $this->headerColumns            = array_values($this->data['columns']);
             $this->data['columns']          = $columns;
             $this->data['additionalParams'] = $this->additionalParams;
         } else {
@@ -56,31 +58,39 @@ class CSVActiveRecorder
             }
         }
 
+        // Only these literals can reach the statement; anything else imports as comma.
+        $delimiters = [',' => ',', ';' => ';', "\t" => '\\t', '|' => '|'];
+        $delimiter  = $delimiters[$this->data['boundaries']['delimiter']] ?? ',';
+
         $sql = "LOAD DATA LOCAL INFILE '" . $this->data['filename'] . "'" .
             " INTO TABLE " . $tableName .
             " CHARACTER SET UTF8 " .
-            " FIELDS TERMINATED BY '" . $this->data['boundaries']['delimiter'] . "'" .
+            " FIELDS TERMINATED BY '" . $delimiter . "'" .
             " LINES TERMINATED BY '" . $lineEnding . "'" .
             " IGNORE 1 LINES";
 
-        $sql .= " (" . implode(
-            ",",
-            array_map(
-                function ($v) {
-                    return '@' . $v;
-                },
-                array_keys($this->data['columns'])
-            )
-        ) . ")";
-
-        $columns = $this->data['columns'];
+        // Each file column is read into a variable named by its position (@c0, @c1...).
+        // Header text comes from the uploaded file and must never be written into the SQL.
+        $columns      = $this->data['columns'];
         $modelColumns = array_keys($this->model->getAttributes());
-        $setParts = [];
-        foreach ($columns as $rawCol => $targetCol) {
-            if (strpos($targetCol, '_ignore_') !== 0 && in_array($targetCol, $modelColumns, true)) {
-                $setParts[] = "`" . $targetCol . "` = @" . $rawCol;
+        $variables    = [];
+        $setParts     = [];
+        $assigned     = [];
+        foreach ($this->headerColumns as $index => $rawCol) {
+            $variable    = '@c' . (int) $index;
+            $variables[] = $variable;
+
+            $targetCol = $columns[trim((string) $rawCol, " \t\n\r\0\x0B\"'")] ?? null;
+            if ($targetCol === null || strpos($targetCol, '_ignore_') === 0) {
+                continue;
+            }
+            if (in_array($targetCol, $modelColumns, true) && ! isset($assigned[$targetCol])) {
+                $assigned[$targetCol] = true;
+                $setParts[]           = "`" . $targetCol . "` = " . $variable;
             }
         }
+
+        $sql .= " (" . implode(",", $variables) . ")";
         if (! empty($setParts)) {
             $sql .= " SET " . implode(", ", $setParts);
         }
