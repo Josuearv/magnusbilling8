@@ -4,19 +4,27 @@
  * own (Campaign Optimizer). The generic filter for limited administrators works on
  * t.id_user, so here the limit is applied through the campaign's owner instead.
  *
- * A limited administrator may read, save one record, delete records by id and call the
- * actions listed in $limitedAdminActions, always for campaigns of its own clients.
- * Exports and changes by filter are refused for it: those paths do not carry the limit.
+ * These modules are an administrator tool: agents and clients are refused even when their
+ * group was given the module, because nothing here separates their data.
+ *
+ * An administrator limited to some client groups may read, save one record, delete records
+ * by id and call the actions listed in $limitedAdminActions, always for campaigns of its own
+ * clients. Exports and changes by filter are refused for it: those paths do not carry the limit.
  */
 class CampaignScopedController extends Controller
 {
+    /** Standard actions a limited administrator may call. */
+    protected $limitedAdminCrud = ['read', 'save', 'destroy'];
+
     /** Extra actions a limited administrator may call. Each one must check the campaign with requireCampaignAccess(). */
     protected $limitedAdminActions = [];
 
-    public function init()
+    /** The check runs on the action Yii is about to execute, not on what the URL path says. */
+    protected function beforeAction($action)
     {
-        parent::init();
-        $this->guardLimitedAdmin();
+        $this->guard(strtolower((string) $action->id));
+
+        return parent::beforeAction($action);
     }
 
     public function applyFilterToLimitedAdmin()
@@ -48,14 +56,16 @@ class CampaignScopedController extends Controller
         exit;
     }
 
-    private function guardLimitedAdmin()
+    private function guard($action)
     {
+        if (! Yii::app()->session['isAdmin']) {
+            $this->refuse();
+        }
         if (CampaignAccess::limitedAdminGroup() === null) {
             return;
         }
 
-        $action  = strtolower((string) $this->actionName);
-        $allowed = array_merge(['read', 'save', 'destroy'], array_map('strtolower', $this->limitedAdminActions));
+        $allowed = array_merge($this->limitedAdminCrud, array_map('strtolower', $this->limitedAdminActions));
         if (! in_array($action, $allowed, true)) {
             $this->refuse();
         }
@@ -87,6 +97,10 @@ class CampaignScopedController extends Controller
                 $known = true;
             }
             if (! $known) {
+                $this->refuse();
+            }
+            // A row may also point to a contact: it has to be one of the administrator's clients too.
+            if (isset($row['id_phonenumber']) && ! CampaignAccess::canAccessPhoneNumber($row['id_phonenumber'])) {
                 $this->refuse();
             }
         }

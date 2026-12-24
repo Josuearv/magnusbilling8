@@ -27,6 +27,11 @@ class CampaignoptimizerconfigController extends CampaignScopedController
             $values['mode'] = 'ACTIVE';
         }
 
+        // La carpeta de audios es una ruta del servidor: solo la cambia un administrador sin límite de grupos.
+        if (CampaignAccess::limitedAdminGroup() !== null) {
+            unset($values['audio_pool_directory'], $values['audio_source_path']);
+        }
+
         // 2. Mapear alias de formulario hacia atributos del modelo
         if (isset($values['max_calls_daily_per_recipient'])) {
             $values['max_daily_attempts'] = (int) $values['max_calls_daily_per_recipient'];

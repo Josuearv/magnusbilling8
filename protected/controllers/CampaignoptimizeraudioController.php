@@ -6,6 +6,9 @@
  */
 class CampaignoptimizeraudioController extends CampaignScopedController
 {
+    // A catalog row names a file of the server, so a limited administrator cannot add or edit one.
+    protected $limitedAdminCrud = ['read', 'destroy'];
+
     public $attributeOrder = 't.id DESC';
     public $extraValues = ['idCampaign' => 'name'];
 

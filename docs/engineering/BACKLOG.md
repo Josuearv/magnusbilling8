@@ -33,4 +33,14 @@ Base de observación: `development` SHA `d628fa158bd95cfb1a5da450c3ddf4d473e6807
 - **[OBSERVADO GITHUB]** `development` contiene trabajo propio; no asumir sincronía con `main` ni con el servidor.
 - **[PENDIENTE]** política de release aprobada, rama/commit real instalado y reversión probada.
 
+## MB8-SEC-006 · Administrador limitado a grupos, y grabaciones (P0)
+
+- **[CORREGIDO 2026-12-24]** Campaign Optimizer, reproceso manual y descarga de grabaciones respetan el límite del administrador restringido a grupos (`pkg_group_user_group`); el parámetro `r` ya no puede sustituir la ruta; `record.php` no usa shell y exige el `uniqueid` exacto. Ver `protected/components/CampaignAccess.php`, `CampaignScopedController.php` y `RecordingLocator.php`.
+- **[OBSERVADO]** `php script/test-acl-http.php` (sesiones reales por HTTP contra MariaDB de prueba, sin Asterisk).
+- **[PENDIENTE, también en upstream]** `BaseController::applyFilterToLimitedAdmin` añade una subconsulta que `SqlInject::sanitize` rechaza: las listas estándar del administrador limitado salen vacías y su IP queda en `pkg_firewall` tras tres lecturas. El límite depende además de `session['adminLimitUsers']`, que solo fija `authentication/check` (no la API).
+- **[PENDIENTE, también en upstream]** `actionSave` y `actionDestroy` genéricos no comprueban al administrador limitado: puede editar o borrar agendas, números y campañas de otros grupos por id, y `campaign/save` permite cambiar el dueño de una campaña ajena.
+- **[PENDIENTE]** `record.php` sigue sin autenticación: quien conozca usuario y `uniqueid` descarga la grabación. Requiere decidir restricción por IP o firma entre servidores.
+- **[PENDIENTE]** `CallArchiveController` (búsqueda y descarga múltiple de grabaciones archivadas) no se revisó a fondo y arma el archivo en la carpeta web. La descarga múltiple de `CallController` vacía `/usr/local/src/magnus/monitor` en cada uso.
+- **[NOTA DE DESPLIEGUE]** las grabaciones se buscan solo en la carpeta del dueño de la llamada: si se renombra una cuenta hay que renombrar su carpeta en `/var/spool/asterisk/monitor`. Los servidores remotos deben actualizar `record.php` para la coincidencia exacta.
+
 P0 = alto impacto potencial en datos/llamadas/release; P1 = impacto visual/funcional notable. Priorización no significa que el defecto esté confirmado. Cada ticket debe partir de [WORKFLOW.md](WORKFLOW.md).

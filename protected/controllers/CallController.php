@@ -202,6 +202,19 @@ class CallController extends Controller
         exit;
     }
 
+    /**
+     * Keeps a group-limited administrator to the calls of its own clients. The limit is read
+     * from the database, so it also holds for API requests and sessions that never loaded the menu.
+     */
+    private function limitRecordingsToAdminGroup()
+    {
+        $group = CampaignAccess::limitedAdminGroup();
+        if ($group !== null) {
+            $this->filter               .= ' AND ' . CampaignAccess::ownerCondition('t.id_user');
+            $this->paramsFilter['idgA0'] = $group;
+        }
+    }
+
     public function actionDownloadRecord()
     {
 
@@ -224,7 +237,7 @@ class CallController extends Controller
             $this->filter       = 't.id = :recordId';
             $this->paramsFilter = [':recordId' => (int) $_GET['id']];
             $this->filter       = $this->extraFilter($this->filter);
-            $this->applyFilterToLimitedAdmin();
+            $this->limitRecordingsToAdminGroup();
 
             $modelCall = Call::model()->find(new CDbCriteria([
                 'condition' => $this->filter,
@@ -257,6 +270,10 @@ class CallController extends Controller
                     $url  = 'http://' . $host . '/mbilling/record.php?id=' . urlencode($uniqueid) . '&u=' . urlencode($username);
 
                     $fileContent = RecordingLocator::isValidUniqueid($uniqueid) ? @file_get_contents($url) : false;
+                    // Servers with an older record.php answer 200 with one of these texts when they have no file.
+                    if ($fileContent !== false && in_array(trim($fileContent), ['Audio no found', 'User not found', 'uniqueid invalid'], true)) {
+                        $fileContent = false;
+                    }
                     if ($fileContent !== false && strlen($fileContent) > 0) {
                         // Delivered from memory: a copy in the web folder stayed there after every download.
                         $this->streamRecordingContent($fileContent, $uniqueid . '.gsm');
@@ -312,7 +329,7 @@ class CallController extends Controller
             $filter = $this->createCondition($filter);
 
             $this->filter = $this->extraFilter($filter);
-            $this->applyFilterToLimitedAdmin();
+            $this->limitRecordingsToAdminGroup();
 
             $criteria = new CDbCriteria([
                 'condition' => $this->filter,

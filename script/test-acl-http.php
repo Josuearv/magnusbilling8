@@ -194,6 +194,7 @@ function resetData()
     }
     run('DELETE FROM pkg_user WHERE id > 1');
     run('DELETE FROM pkg_group_module WHERE id_group > 3');
+    run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module = 'campaignoptimizerconfig'");
     run('DELETE FROM pkg_group_user WHERE id > 3');
     run("DELETE FROM pkg_servers WHERE name = 'acl-test-remote'");
     // The panel blocks an address after three requests it takes for SQL injection.
@@ -355,6 +356,51 @@ $client->post('campaignfailedanalytics/reactivate', ['id_campaign' => 71, 'numbe
 check('a client cannot use the optimizer actions', policyOf(601) === 'TEMP_SUSPENDED', policyOf(601));
 
 // ---------------------------------------------------------------------------
+// The route cannot be swapped with an "r" parameter after the checks looked at the path
+// ---------------------------------------------------------------------------
+fixtures();
+$idConfig72 = (int) scalar('SELECT id FROM pkg_campaign_optimizer_config WHERE id_campaign = 72');
+$limited->post('campaignoptimizerconfig/read?r=campaignoptimizerconfig/save', ['rows' => json_encode(['id' => $idConfig72, 'id_campaign' => 72, 'max_calls_daily_per_recipient' => 99, 'max_daily_attempts' => 99])]);
+check('an "r" parameter does not let the limited administrator save settings of another group', (int) scalar('SELECT max_daily_attempts FROM pkg_campaign_optimizer_config WHERE id_campaign = 72') === 6);
+$limited->post('campaignoptimizerconfig/read?r=campaignoptimizerconfig/destroy', ['rows' => json_encode(['id' => $idConfig72])]);
+check('nor delete them', (int) scalar('SELECT COUNT(*) FROM pkg_campaign_optimizer_config WHERE id_campaign = 72') === 1);
+$swapped = $limited->post('campaignoptimizerconfig/read?r=campaignoptimizerconfig/runNow');
+check('nor run the optimizer for every campaign', stripos($swapped['body'], 'executed') === false, $swapped['body']);
+$swapped = $limited->get('campaignoptimizerconfig/read', ['r' => 'campaignoptimizerconfig/csv', 'columns' => json_encode([['header' => 'Campaign', 'dataIndex' => 'id_campaign']])]);
+check('nor export the settings of every client', ! preg_match('/\b72\b/', $swapped['body']) || isset($swapped['json']['rows']), substr($swapped['body'], 0, 200));
+$swapped = $full->get('site/read', ['r' => 'campaignoptimizerconfig/read']);
+check('the path alone decides which page answers', ! isset($swapped['json']['rows']), substr($swapped['body'], 0, 200));
+
+// ---------------------------------------------------------------------------
+// What a limited administrator can reach through its own campaigns
+// ---------------------------------------------------------------------------
+fixtures();
+$idConfig71 = (int) scalar('SELECT id FROM pkg_campaign_optimizer_config WHERE id_campaign = 71');
+$pathBefore = scalar('SELECT audio_source_path FROM pkg_campaign_optimizer_config WHERE id_campaign = 71');
+$limited->post('campaignoptimizerconfig/save', ['rows' => json_encode(['id' => $idConfig71, 'id_campaign' => 71, 'audio_pool_directory' => '/var/spool/asterisk/monitor', 'audio_source_path' => '/var/spool/asterisk/monitor', 'max_calls_daily_per_recipient' => 5, 'max_daily_attempts' => 5])]);
+check('the limited administrator cannot point the audio folder of a campaign to another place on the server', scalar('SELECT audio_source_path FROM pkg_campaign_optimizer_config WHERE id_campaign = 71') === $pathBefore, (string) scalar('SELECT audio_source_path FROM pkg_campaign_optimizer_config WHERE id_campaign = 71'));
+check('the rest of that change is saved', (int) scalar('SELECT max_daily_attempts FROM pkg_campaign_optimizer_config WHERE id_campaign = 71') === 5);
+$full->post('campaignoptimizerconfig/save', ['rows' => json_encode(['id' => $idConfig71, 'id_campaign' => 71, 'audio_pool_directory' => '/opt/acl-test-audio'])]);
+check('the full administrator can change the audio folder', scalar('SELECT audio_source_path FROM pkg_campaign_optimizer_config WHERE id_campaign = 71') === '/opt/acl-test-audio', (string) scalar('SELECT audio_source_path FROM pkg_campaign_optimizer_config WHERE id_campaign = 71'));
+$limited->post('campaignoptimizeraudio/save', ['rows' => json_encode(['id' => 0, 'id_campaign' => 71, 'file_path' => '/var/spool/asterisk/monitor/clientb/x.gsm', 'version_tag' => 'x', 'sha256_checksum' => str_repeat('a', 64), 'file_size_bytes' => 10, 'format' => 'gsm', 'is_active' => 1])]);
+check('nor register a file of the server as campaign audio', (int) scalar("SELECT COUNT(*) FROM pkg_campaign_optimizer_audio WHERE file_path LIKE '%clientb%'") === 0);
+$leak = $limited->post('campaignoptimizerstate/save', ['rows' => json_encode(['id' => 0, 'id_campaign' => 71, 'id_phonenumber' => 602, 'policy_status' => 'TEMP_SUSPENDED'])]);
+check('a suspension for its campaign cannot name a contact of another group', (int) scalar('SELECT COUNT(*) FROM pkg_campaign_optimizer_state WHERE id_campaign = 71 AND id_phonenumber = 602') === 0 && strpos($leak['body'], '573002220002') === false, substr($leak['body'], 0, 200));
+
+// A client group that was given the optimizer module still cannot use it: it is an administrator tool.
+fixtures();
+run("INSERT INTO pkg_group_module (id_group, id_module, action, show_menu, createShortCut, createQuickStart)
+     SELECT 3, id, 'crud', 1, 0, 0 FROM pkg_module WHERE module = 'campaignoptimizerconfig'");
+$granted = new Panel($base);
+$granted->login('clienta', PASSWORD);
+$kpis = $granted->get('campaignfailedanalytics/getKpis');
+check('a client with the optimizer module gets no totals of other clients', (int) ($kpis['json']['data']['total_fails'] ?? 0) === 0, substr($kpis['body'], 0, 200));
+$granted->post('campaignoptimizerconfig/save', ['rows' => json_encode(['id' => $idConfig72 = (int) scalar('SELECT id FROM pkg_campaign_optimizer_config WHERE id_campaign = 72'), 'id_campaign' => 72, 'max_daily_attempts' => 99])]);
+$granted->post('campaignoptimizerstate/destroy', ['rows' => json_encode(['id' => (int) scalar('SELECT id FROM pkg_campaign_optimizer_state WHERE id_phonenumber = 602')])]);
+check('nor changes or deletes optimizer data of another client', (int) scalar('SELECT max_daily_attempts FROM pkg_campaign_optimizer_config WHERE id_campaign = 72') === 6 && policyOf(602) === 'TEMP_SUSPENDED');
+run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module = 'campaignoptimizerconfig'");
+
+// ---------------------------------------------------------------------------
 // Manual reprocess of phone numbers
 // ---------------------------------------------------------------------------
 $byPhonebook = function ($idPhonebook) {
@@ -449,10 +495,24 @@ $entries   = $tarEntries($download['body']);
 check('the limited administrator archive holds only recordings of its clients', $entries === ['sip-573001110001.1700000000.5.gsm'], json_encode($entries));
 check('no archive is left behind on the server', $recordingLeftovers() === [], json_encode($recordingLeftovers()));
 
+// The limit on recordings holds for a session that never loaded the panel menu.
+$download = $direct->get('call/downloadRecord', ['id' => 902]);
+check('a session without the panel menu cannot download a recording of another group', strpos($download['body'], 'AUDIO-OF-CLIENT-B') === false, substr($download['body'], 0, 120));
+$entries = $tarEntries($direct->get('call/downloadRecord', $byCaller)['body']);
+check('nor get it inside an archive', $entries === ['sip-573001110001.1700000000.5.gsm'], json_encode($entries));
+
+// Accounts whose name has other characters, and call ids that carry a server name.
+addUser(54, 'cli+1', 3, false);
+addCall(904, 54, 'pbx.example.com-1700000002.9', '573001110009');
+addRecording('cli+1', 'sip-573001110009.pbx.example.com-1700000002.9.gsm', 'AUDIO-OF-CLI-PLUS');
+$download = $full->get('call/downloadRecord', ['id' => 904]);
+check('recordings of accounts with other characters and named servers are still found', $download['body'] === 'AUDIO-OF-CLI-PLUS', substr($download['body'], 0, 120));
+removeTree('/var/spool/asterisk/monitor/cli+1');
+
 // A recording kept on another Asterisk server is fetched, delivered and not kept in the web folder.
 $remotePort   = freePort();
 $remoteRouter = sys_get_temp_dir() . '/acltest_remote_' . getmypid() . '.php';
-file_put_contents($remoteRouter, '<?php if (strpos($_SERVER["REQUEST_URI"], "/mbilling/record.php") === 0 && ($_GET["id"] ?? "") === "1700000001.7") { echo "AUDIO-FROM-REMOTE-SERVER"; } else { http_response_code(404); }');
+file_put_contents($remoteRouter, '<?php if (strpos($_SERVER["REQUEST_URI"], "/mbilling/record.php") === 0 && ($_GET["id"] ?? "") === "1700000001.7") { echo "AUDIO-FROM-REMOTE-SERVER"; } elseif (($_GET["id"] ?? "") === "1700000001.8") { echo "Audio no found"; } else { http_response_code(404); }');
 register_shutdown_function('unlink', $remoteRouter);
 startServer('127.0.0.2:' . $remotePort, sys_get_temp_dir(), $remoteRouter);
 insert('pkg_servers', ['id' => 900, 'name' => 'acl-test-remote', 'host' => '127.0.0.2:' . $remotePort, 'password' => 'x', 'port' => '5038', 'description' => 'test', 'type' => 'asterisk', 'status' => 1]);
@@ -460,6 +520,34 @@ addCall(903, 51, '1700000001.7', '573001110001', 900);
 $download = $full->get('call/downloadRecord', ['id' => 903]);
 check('a recording kept on another server is fetched and delivered', $download['body'] === 'AUDIO-FROM-REMOTE-SERVER', $download['body']);
 check('the fetched copy is not left on the server', $recordingLeftovers() === [], json_encode($recordingLeftovers()));
+
+// Servers that still run the old record.php answer 200 with a text when there is no file.
+addCall(905, 51, '1700000001.8', '573001110001', 900);
+$download = $full->get('call/downloadRecord', ['id' => 905]);
+check('the "no audio" answer of another server is not delivered as a recording', $download['body'] !== 'Audio no found', substr($download['body'], 0, 120));
+
+// record.php, the page other servers ask for a recording.
+$recordUrl = preg_replace('#index\.php/?$#', '', $base) . 'record.php';
+$fetch     = function (array $params) use ($recordUrl) {
+    $curl = curl_init($recordUrl . '?' . http_build_query($params));
+    curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_PROXY => '', CURLOPT_TIMEOUT => 30]);
+    $body = (string) curl_exec($curl);
+    $code = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+    curl_close($curl);
+    return ['code' => $code, 'body' => $body];
+};
+removeTree('/var/spool/asterisk/monitor/clienta');
+addRecording('clienta', 'sip-573001110001.1700000000.50.gsm', 'LONGER-ID');
+$answer = $fetch(['u' => 'clienta', 'id' => '1700000000.5']);
+check('record.php does not answer with the recording of a longer call id', strpos($answer['body'], 'LONGER-ID') === false, $answer['body']);
+check('and says "not found" with a 404', $answer['code'] === 404, (string) $answer['code']);
+$answer = $fetch(['u' => 'clienta', 'id' => '1700000000.50']);
+check('record.php answers with the recording of the exact call id', $answer['body'] === 'LONGER-ID' && $answer['code'] === 200, $answer['code'] . ' ' . $answer['body']);
+$planted = '/tmp/mbpw'; // short: an account name holds 20 characters
+insert('pkg_user', ['id' => 55, 'id_user' => 1, 'id_group' => 3, 'username' => 'x;touch ' . $planted . ';', 'password' => PASSWORD, 'credit' => 0, 'active' => 1, 'callingcard_pin' => 100055]);
+$fetch(['u' => 'x;touch ' . $planted . ';', 'id' => '1700000000.1']);
+check('an account name cannot run commands through record.php', ! file_exists($planted));
+@unlink($planted);
 
 removeTree('/var/spool/asterisk/monitor/clienta');
 removeTree('/var/spool/asterisk/monitor/clientb');

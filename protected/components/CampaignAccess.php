@@ -46,13 +46,26 @@ class CampaignAccess
     /** Whether the logged-in user may read or change this campaign. A campaign that does not exist is never accessible. */
     public static function canAccessCampaign($idCampaign)
     {
-        $db    = Yii::app()->db;
-        $owner = $db->createCommand('SELECT id_user FROM pkg_campaign WHERE id = :id')
-            ->bindValue(':id', (int) $idCampaign, PDO::PARAM_INT)->queryScalar();
+        return self::canAccessOwner(Yii::app()->db->createCommand('SELECT id_user FROM pkg_campaign WHERE id = :id')
+            ->bindValue(':id', (int) $idCampaign, PDO::PARAM_INT)->queryScalar());
+    }
+
+    /** Whether the logged-in user may work with this contact of a phonebook. */
+    public static function canAccessPhoneNumber($idPhoneNumber)
+    {
+        return self::canAccessOwner(Yii::app()->db->createCommand(
+            'SELECT pb.id_user FROM pkg_phonenumber pn JOIN pkg_phonebook pb ON pb.id = pn.id_phonebook WHERE pn.id = :id'
+        )->bindValue(':id', (int) $idPhoneNumber, PDO::PARAM_INT)->queryScalar());
+    }
+
+    /** Whether the logged-in user may work with what belongs to this user id (false or null: nothing found). */
+    private static function canAccessOwner($owner)
+    {
         if ($owner === false || $owner === null) {
             return false;
         }
 
+        $db      = Yii::app()->db;
         $session = Yii::app()->session;
         if ($session['isAdmin']) {
             $group = self::limitedAdminGroup();
