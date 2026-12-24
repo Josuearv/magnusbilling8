@@ -56,6 +56,7 @@ function resetData()
     foreach ([
         'pkg_campaign_optimizer_attempt', 'pkg_campaign_optimizer_state', 'pkg_campaign_optimizer_daily',
         'pkg_campaign_optimizer_config', 'pkg_campaign_failed_analytics', 'pkg_campaign_report',
+        'pkg_campaign_optimizer_schedule', 'pkg_campaign_optimizer_audio',
         'pkg_cdr_failed', 'pkg_restrict_phone', 'pkg_campaign_phonebook', 'pkg_phonenumber',
         'pkg_phonebook', 'pkg_campaign',
     ] as $table) {
@@ -542,6 +543,168 @@ $status = dispatchedAttempt(3);
 check('a call of another client to the same number does not mark the attempt as answered', $status === 'DISPATCHED', $status);
 $status = dispatchedAttempt(2);
 check('the owner\'s own answered call marks the attempt as answered', $status === 'ANSWERED', $status);
+
+// ---------------------------------------------------------------------------
+// OBSERVATION mode must not change how a campaign dials
+// ---------------------------------------------------------------------------
+function campaignDialSettings($idCampaign)
+{
+    return db()->createCommand('SELECT daily_start_time, daily_stop_time, frequency, max_frequency, audio FROM pkg_campaign WHERE id = :id')
+        ->bindValue(':id', $idCampaign)->queryRow();
+}
+
+function optimizerCampaign($mode, $audioDir)
+{
+    resetData();
+    addPhonebook(17, 1);
+    addCampaign(80, 1, [17], ['daily_start_time' => '10:11:00', 'daily_stop_time' => '12:13:00', 'frequency' => 7, 'max_frequency' => 9, 'audio' => 'original.wav']);
+    addOptimizerConfig(80, $mode, [
+        'timezone' => 'America/Bogota', 'weekday_frequency' => 80, 'weekday_max_frequency' => 100, 'weekend_frequency' => 20, 'weekend_max_frequency' => 50,
+        'enable_audio_rotation' => 1, 'audio_rotation_interval_min' => 15, 'audio_source_path' => $audioDir,
+    ]);
+}
+
+$audioDir = sys_get_temp_dir() . '/mbilling_test_audio_' . getmypid();
+@mkdir($audioDir, 0777, true);
+file_put_contents($audioDir . '/promo.wav', 'RIFF-test-audio');
+$soundsDir = '/usr/local/src/magnus/sounds/';
+@mkdir($soundsDir, 0777, true);
+@unlink($soundsDir . 'idCampaign_80.wav');
+@unlink($soundsDir . 'idCampaign_80.gsm');
+$original = ['daily_start_time' => '10:11:00', 'daily_stop_time' => '12:13:00', 'frequency' => '7', 'max_frequency' => '9', 'audio' => 'original.wav'];
+
+optimizerCampaign('OBSERVATION', $audioDir);
+$schedule = CampaignScheduleService::calculateScheduleForDay(80);
+$rotation = CampaignAudioService::rotateCampaignAudio(80, $soundsDir, true);
+LoadConfig::getConfig();
+check('OBSERVATION keeps the campaign schedule, frequency and audio', campaignDialSettings(80) == $original, json_encode(campaignDialSettings(80)));
+check('OBSERVATION still records the schedule it would apply', is_array($schedule) && (int) scalar('SELECT COUNT(*) FROM pkg_campaign_optimizer_schedule WHERE id_campaign = 80') === 1);
+check('OBSERVATION does not replace the campaign audio file', empty($rotation['rotated']) && ! file_exists($soundsDir . 'idCampaign_80.wav'), json_encode($rotation));
+
+@unlink($soundsDir . 'idCampaign_80.wav');
+optimizerCampaign('ACTIVE', $audioDir);
+CampaignScheduleService::calculateScheduleForDay(80);
+$rotation = CampaignAudioService::rotateCampaignAudio(80, $soundsDir, true);
+LoadConfig::getConfig();
+$applied = campaignDialSettings(80);
+check('ACTIVE applies the optimizer schedule and frequency', $applied['daily_start_time'] !== '10:11:00' && in_array((int) $applied['frequency'], [80, 20], true), json_encode($applied));
+check('ACTIVE rotates the campaign audio', ! empty($rotation['rotated']) && file_exists($soundsDir . 'idCampaign_80.wav'), json_encode($rotation));
+@unlink($soundsDir . 'idCampaign_80.wav');
+@unlink($audioDir . '/promo.wav');
+@rmdir($audioDir);
+
+// ---------------------------------------------------------------------------
+// A number rejected by the daily limit is not counted as a try
+// ---------------------------------------------------------------------------
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(18, 1);
+addCampaign(81, 1, [18], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(81);
+addOptimizerConfig(81, 'ACTIVE', ['max_daily_attempts' => 2]);
+addNumber(801, 18, '573002220001', 1, 0);
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES (1, '573002220001', CURDATE(), 0, 2)");
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES (1, '573002220001', CURDATE() + INTERVAL 1 DAY, 0, 2)");
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES (1, '573002220001', CURDATE() - INTERVAL 1 DAY, 0, 2)");
+runCommand('MassiveCall');
+$rejected = db()->createCommand('SELECT status, try FROM pkg_phonenumber WHERE id = 801')->queryRow();
+check('a number rejected by the daily limit queues no call', count(glob('/var/spool/asterisk/outgoing/*.call') ?: []) === 0);
+check('a number rejected by the daily limit is not counted as a try', (int) $rejected['try'] === 0, json_encode($rejected));
+check('a number rejected by the daily limit waits as pending for the next reprocess', (int) $rejected['status'] === 2, json_encode($rejected));
+
+// ---------------------------------------------------------------------------
+// The daily limit holds when two dialers pass the eligibility check at once
+// ---------------------------------------------------------------------------
+function reserveWhenQuotaIsLost($mode)
+{
+    resetData();
+    addPhonebook(19, 1);
+    addCampaign(82, 1, [19]);
+    addOptimizerConfig(82, $mode);
+    addNumber(901, 19, '573002220009', 1, 0);
+    // The other dialer is simulated: eligibility says yes, the atomic reservation says the quota is gone.
+    $child = sys_get_temp_dir() . '/mbilling_test_race_' . getmypid() . '.php';
+    file_put_contents($child, '<?php
+        class CampaignRestrictionService {
+            public static function checkEligibility() { return ["eligible" => true, "reason" => null, "mode" => "' . $mode . '"]; }
+            public static function reserveQuota() { return false; }
+        }
+        require_once ' . var_export(dirname(__DIR__) . '/yii/framework/yii.php', true) . ';
+        Yii::createConsoleApplication(' . var_export(dirname(__DIR__) . '/protected/config/cron.php', true) . ');
+        $attempt = CampaignAttemptService::reserveAttempt(82, 901, 1, "573002220009");
+        echo $attempt ? "RESERVED" : "REJECTED";
+    ');
+    $out = trim((string) shell_exec('php ' . escapeshellarg($child) . ' 2>&1'));
+    @unlink($child);
+    return $out;
+}
+$out = reserveWhenQuotaIsLost('ACTIVE');
+check('ACTIVE rejects the call when the quota reservation is refused', $out === 'REJECTED' && (int) scalar('SELECT COUNT(*) FROM pkg_campaign_optimizer_attempt') === 0, $out);
+$out = reserveWhenQuotaIsLost('OBSERVATION');
+check('OBSERVATION still lets the call through and flags it', $out === 'RESERVED' && strpos((string) scalar('SELECT evidence_source FROM pkg_campaign_optimizer_attempt'), 'OBSERVATION_FLAG') === 0, $out);
+
+// ---------------------------------------------------------------------------
+// Attempts closed outside the service: daily counters and stale reservations
+// ---------------------------------------------------------------------------
+resetData();
+LoadConfig::getConfig();
+addPhonebook(19, 1);
+addCampaign(83, 1, [19]);
+addOptimizerConfig(83, 'ACTIVE');
+addNumber(911, 19, '573002230001', 2);
+addNumber(912, 19, '573002230002', 2);
+addNumber(913, 19, '573002230003', 2);
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES
+     (1, '573002230001', CURDATE(), 0, 2), (1, '573002230002', CURDATE(), 1, 0), (1, '573002230003', CURDATE(), 1, 0)");
+// The call script marks answered calls and answering machines with its own SQL.
+run("INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at, dispatched_at, finalized_at) VALUES
+     (UUID(), 83, 911, 1, '573002230001', '573002230001', 'ANSWERED', NOW() - INTERVAL 20 MINUTE, NOW() - INTERVAL 20 MINUTE, NOW() - INTERVAL 19 MINUTE),
+     (UUID(), 83, 911, 1, '573002230001', '573002230001', 'BUSY',     NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 9 MINUTE)");
+// A reservation left behind by a dialer that died, and one that is still fresh.
+run("INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at) VALUES
+     (UUID(), 83, 912, 1, '573002230002', '573002230002', 'RESERVED', NOW() - INTERVAL 30 MINUTE),
+     (UUID(), 83, 913, 1, '573002230003', '573002230003', 'RESERVED', NOW() - INTERVAL 20 SECOND)");
+CampaignAnalyticsService::syncAllAnalyticsAndFailedCdr(0);
+$counters = db()->createCommand("SELECT answered_count, failed_count FROM pkg_campaign_optimizer_daily WHERE canonical_number = '573002230001'")->queryRow();
+check('answered calls and answering machines reach the daily counters', $counters == ['answered_count' => '1', 'failed_count' => '1'], json_encode($counters));
+$stale = db()->createCommand("SELECT a.status, d.reserved_count FROM pkg_campaign_optimizer_attempt a JOIN pkg_campaign_optimizer_daily d ON d.canonical_number = a.canonical_number WHERE a.id_phonenumber = 912")->queryRow();
+check('a reservation left by a dead dialer is closed and frees its quota', $stale == ['status' => 'UNKNOWN', 'reserved_count' => '0'], json_encode($stale));
+$fresh = db()->createCommand("SELECT a.status, d.reserved_count FROM pkg_campaign_optimizer_attempt a JOIN pkg_campaign_optimizer_daily d ON d.canonical_number = a.canonical_number WHERE a.id_phonenumber = 913")->queryRow();
+check('a fresh reservation is left alone', $fresh == ['status' => 'RESERVED', 'reserved_count' => '1'], json_encode($fresh));
+check('a closed stale reservation does not count as a failed call', (int) scalar("SELECT COUNT(*) FROM pkg_campaign_failed_analytics WHERE canonical_number = '573002230002'") === 0);
+
+// ---------------------------------------------------------------------------
+// Servers already on 8.0.0.16 get the optimizer cron entry and the missing indexes
+// ---------------------------------------------------------------------------
+Yii::import('application.commands.UpdateMysqlCommand');
+$cronFile = sys_get_temp_dir() . '/mbilling_test_cron_' . getmypid();
+file_put_contents($cronFile, "* * * * * php /var/www/html/mbilling/cron.php massivecall\n");
+$added = UpdateMysqlCommand::ensureCronLine($cronFile, 'cron.php CampaignOptimizer', '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer');
+$again = UpdateMysqlCommand::ensureCronLine($cronFile, 'cron.php CampaignOptimizer', '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer');
+$cron  = file_get_contents($cronFile);
+@unlink($cronFile);
+check(
+    'the optimizer cron entry is added once and existing entries are kept',
+    $added === true && $again === false && substr_count($cron, 'cron.php CampaignOptimizer') === 1 && strpos($cron, 'cron.php massivecall') !== false && substr($cron, -1) === "\n",
+    json_encode($cron)
+);
+
+if (file_exists('/var/spool/cron/root') || file_exists('/var/spool/cron/crontabs/root')) {
+    echo "skip - migration run (this machine has a root crontab the migrator would edit)\n";
+} else {
+    $versionBefore = scalar("SELECT config_value FROM pkg_configuration WHERE config_key = 'version'");
+    run("UPDATE pkg_configuration SET config_value = '8.0.0.16' WHERE config_key = 'version'");
+    run('ALTER TABLE pkg_campaign_optimizer_attempt DROP INDEX idx_att_status_reserved');
+    runCommand('UpdateMysql');
+    $hasIndex = (int) scalar("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'pkg_campaign_optimizer_attempt' AND index_name = 'idx_att_status_reserved'") > 0;
+    $versionAfter = scalar("SELECT config_value FROM pkg_configuration WHERE config_key = 'version'");
+    if (! $hasIndex) {
+        run('ALTER TABLE pkg_campaign_optimizer_attempt ADD KEY idx_att_status_reserved (status, reserved_at)');
+    }
+    run("UPDATE pkg_configuration SET config_value = :v WHERE config_key = 'version'", [':v' => $versionBefore]);
+    check('a database already on 8.0.0.16 receives the missing index', $hasIndex && $versionAfter === '8.0.0.17', 'index=' . var_export($hasIndex, true) . ' version=' . $versionAfter);
+}
 
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);
