@@ -50,7 +50,7 @@ class BaseController extends CController
     public $isNewRecord;
     public $isUpdateAll;
     public $filter;
-    private $trustedFilter;
+    private $trustedFilter = '';
     public $limit;
     public $group = 1;
     public $msgError;
@@ -542,7 +542,7 @@ class BaseController extends CController
             SqlInject::sanitize($this->group);
             SqlInject::sanitize($this->limit);
 
-            $where = $this->filter . ' ' . $this->trustedFilter;
+            $where = strlen($this->trustedFilter) ? '(' . $this->filter . ') AND (' . $this->trustedFilter . ')' : $this->filter;
 
             $sql = "SELECT $this->select FROM  " . $this->abstractModel->tableName() . " t $this->join WHERE $where GROUP BY $this->group LIMIT $this->limit";
             try {
@@ -593,6 +593,18 @@ class BaseController extends CController
                 $this->sendError('Access denied for module "{module}".', ['{module}' => $module]);
             }
         }
+    }
+
+    /**
+     * Adds a condition written by the application itself, never built from request data.
+     * It is not passed through SqlInject, so it may contain subqueries. Lists, counts and
+     * sums apply it; exports and changes by filter do not.
+     */
+    protected function addTrustedFilter($condition)
+    {
+        $this->trustedFilter = strlen($this->trustedFilter)
+            ? '(' . $this->trustedFilter . ') AND (' . $condition . ')'
+            : $condition;
     }
 
     public function applyFilterToLimitedAdmin()

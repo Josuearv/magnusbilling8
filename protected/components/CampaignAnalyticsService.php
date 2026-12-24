@@ -454,70 +454,55 @@ class CampaignAnalyticsService
      * @param string|null $localDate
      * @return array
      */
-    public static function getSummaryKpis($idCampaign = null, $localDate = null)
+    public static function getSummaryKpis($idCampaign = null, $localDate = null, $campaignScope = null)
     {
         $localDate = $localDate ?: date('Y-m-d');
-        $params = [':localDate' => $localDate];
-        $campaignFilter = '';
 
+        // Una campaña concreta, o las que el llamador puede ver ($campaignScope: condición sobre
+        // id_campaign escrita por la aplicación, con sus parámetros).
+        $scopeSql    = '';
+        $scopeParams = [];
         if (!empty($idCampaign) && (int) $idCampaign > 0) {
-            $campaignFilter = ' AND id_campaign = :idCampaign';
-            $params[':idCampaign'] = (int) $idCampaign;
+            $scopeSql                   = ' AND id_campaign = :idCampaign';
+            $scopeParams[':idCampaign'] = (int) $idCampaign;
+        }
+        if (is_array($campaignScope) && !empty($campaignScope['sql'])) {
+            $scopeSql   .= ' AND ' . $campaignScope['sql'];
+            $scopeParams = array_merge($scopeParams, isset($campaignScope['params']) ? $campaignScope['params'] : []);
         }
 
-        $sql = "SELECT 
+        $totals = "SELECT
                     COALESCE(SUM(total_fails), 0) AS total_fails,
                     COALESCE(SUM(fails_noanswer), 0) AS fails_noanswer,
                     COALESCE(SUM(fails_busy), 0) AS fails_busy,
                     COALESCE(SUM(fails_failed), 0) AS fails_failed,
                     COALESCE(SUM(fails_congestion), 0) AS fails_congestion,
                     COUNT(DISTINCT canonical_number) AS total_unique_failed_numbers
-                FROM pkg_campaign_failed_analytics
-                WHERE local_date = :localDate {$campaignFilter}";
+                FROM pkg_campaign_failed_analytics";
 
-        $row = Yii::app()->db->createCommand($sql)->bindValues($params)->queryRow();
+        $row = Yii::app()->db->createCommand($totals . ' WHERE local_date = :localDate' . $scopeSql)
+            ->bindValues(array_merge([':localDate' => $localDate], $scopeParams))->queryRow();
 
         // Si en la fecha actual no hay registros pero existen registros históricos en la grilla,
         // mostrar el acumulado general para que los KPIs coincidan con la tabla visible
         if ((int) ($row['total_fails'] ?? 0) === 0) {
-            $allParams = [];
-            $allFilter = '1=1';
-            if (!empty($idCampaign) && (int) $idCampaign > 0) {
-                $allFilter .= ' AND id_campaign = :idCampaign';
-                $allParams[':idCampaign'] = (int) $idCampaign;
-            }
-            $rowAll = Yii::app()->db->createCommand(
-                "SELECT 
-                    COALESCE(SUM(total_fails), 0) AS total_fails,
-                    COALESCE(SUM(fails_noanswer), 0) AS fails_noanswer,
-                    COALESCE(SUM(fails_busy), 0) AS fails_busy,
-                    COALESCE(SUM(fails_failed), 0) AS fails_failed,
-                    COALESCE(SUM(fails_congestion), 0) AS fails_congestion,
-                    COUNT(DISTINCT canonical_number) AS total_unique_failed_numbers
-                 FROM pkg_campaign_failed_analytics
-                 WHERE {$allFilter}"
-            )->bindValues($allParams)->queryRow();
+            $rowAll = Yii::app()->db->createCommand($totals . ' WHERE 1=1' . $scopeSql)->bindValues($scopeParams)->queryRow();
             if ($rowAll && (int) ($rowAll['total_fails'] ?? 0) > 0) {
                 $row = $rowAll;
             }
         }
 
         // Contar contactos suspendidos temporalmente
-        $suspendedSql = "SELECT COUNT(*) FROM pkg_campaign_optimizer_state
-                         WHERE policy_status = 'TEMP_SUSPENDED'
-                           AND (suspension_expires_at IS NULL OR suspension_expires_at > NOW())";
-        if (!empty($idCampaign) && (int) $idCampaign > 0) {
-            $suspendedSql .= " AND id_campaign = " . (int) $idCampaign;
-        }
-        $suspendedCount = (int) Yii::app()->db->createCommand($suspendedSql)->queryScalar();
+        $suspendedCount = (int) Yii::app()->db->createCommand(
+            "SELECT COUNT(*) FROM pkg_campaign_optimizer_state
+             WHERE policy_status = 'TEMP_SUSPENDED'
+               AND (suspension_expires_at IS NULL OR suspension_expires_at > NOW())" . $scopeSql
+        )->bindValues($scopeParams)->queryScalar();
 
         // Contar contactos restringidos permanentemente
-        $restrictedSql = "SELECT COUNT(*) FROM pkg_campaign_optimizer_state
-                          WHERE policy_status = 'ADMIN_RESTRICTED'";
-        if (!empty($idCampaign) && (int) $idCampaign > 0) {
-            $restrictedSql .= " AND id_campaign = " . (int) $idCampaign;
-        }
-        $restrictedCount = (int) Yii::app()->db->createCommand($restrictedSql)->queryScalar();
+        $restrictedCount = (int) Yii::app()->db->createCommand(
+            "SELECT COUNT(*) FROM pkg_campaign_optimizer_state WHERE policy_status = 'ADMIN_RESTRICTED'" . $scopeSql
+        )->bindValues($scopeParams)->queryScalar();
 
         $totalFails = (int) ($row['total_fails'] ?? 0);
         $uniqueFailed = (int) ($row['total_unique_failed_numbers'] ?? 0);

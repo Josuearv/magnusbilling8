@@ -4,8 +4,11 @@
  *
  * MagnusBilling 8 - Campaign Optimizer
  */
-class CampaignoptimizerconfigController extends Controller
+class CampaignoptimizerconfigController extends CampaignScopedController
 {
+    // runNow works on every campaign, so it is left to administrators without a group limit.
+    protected $limitedAdminActions = ['rotateAudioNow'];
+
     public $attributeOrder = 't.id DESC';
     public $extraValues = ['idCampaign' => 'name'];
 
@@ -90,6 +93,7 @@ class CampaignoptimizerconfigController extends Controller
             echo json_encode(['success' => false, 'message' => Yii::t('zii', 'Unauthorized')]);
             exit;
         }
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canUpdate');
 
         try {
             $username = Yii::app()->session['username'] ?: 'ADMIN';
@@ -156,8 +160,10 @@ class CampaignoptimizerconfigController extends Controller
             exit;
         }
 
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canUpdate');
+
         $idCampaign = (int) Yii::app()->request->getParam('id_campaign');
-        if ($idCampaign <= 0) {
+        if ($idCampaign <= 0 && CampaignAccess::limitedAdminGroup() === null) {
             $firstConfig = CampaignOptimizerConfig::model()->find('activated = 1 ORDER BY id DESC');
             if ($firstConfig) {
                 $idCampaign = (int) $firstConfig->id_campaign;
@@ -167,6 +173,7 @@ class CampaignoptimizerconfigController extends Controller
             echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Invalid campaign ID'), 'message' => Yii::t('zii', 'Invalid campaign ID')]);
             exit;
         }
+        $this->requireCampaignAccess($idCampaign);
 
         $result = CampaignAudioService::rotateCampaignAudio($idCampaign, null, true);
         if (!empty($result['rotated'])) {

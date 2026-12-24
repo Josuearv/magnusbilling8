@@ -4,7 +4,7 @@
  *
  * MagnusBilling 8 - Campaign Optimizer
  */
-class CampaignoptimizeraudioController extends Controller
+class CampaignoptimizeraudioController extends CampaignScopedController
 {
     public $attributeOrder = 't.id DESC';
     public $extraValues = ['idCampaign' => 'name'];

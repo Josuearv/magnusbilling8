@@ -32,11 +32,8 @@ class Controller extends BaseController
         'invoices',
         'statusSystem',
         'firewall',
-        'campaignoptimizerconfig',
-        'campaignfailedanalytics',
-        'campaignoptimizerstate',
+        // The other Campaign Optimizer modules limit by campaign owner: see CampaignScopedController.
         'campaignoptimizerlog',
-        'campaignoptimizeraudio',
     ];
 
     //Allowed controllers to no admin users use updateall

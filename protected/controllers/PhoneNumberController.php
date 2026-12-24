@@ -262,8 +262,17 @@ class PhoneNumberController extends Controller
             $where .= ' AND (' . $this->relationFilter['idPhonebook']['condition'] . ')';
         }
 
+        // Un administrador limitado solo reprocesa agendas de los clientes de sus grupos.
+        $limitedGroup = CampaignAccess::limitedAdminGroup();
+        if ($limitedGroup !== null) {
+            $where .= ' AND ' . CampaignAccess::ownerCondition('idPhonebook.id_user');
+        }
+
         $sql     = "UPDATE pkg_phonenumber t {$joinSql} SET t.status = 1, t.try = 0 WHERE {$where}";
         $command = Yii::app()->db->createCommand($sql);
+        if ($limitedGroup !== null) {
+            $command->bindValue(':idgA0', $limitedGroup, PDO::PARAM_INT);
+        }
         if (is_array($this->paramsFilter)) {
             foreach ($this->paramsFilter as $key => $value) {
                 $paramKey = strpos($key, ':') === 0 ? $key : ':' . $key;

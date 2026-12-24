@@ -4,8 +4,10 @@
  *
  * MagnusBilling 8 - Campaign Optimizer
  */
-class CampaignfailedanalyticsController extends Controller
+class CampaignfailedanalyticsController extends CampaignScopedController
 {
+    protected $limitedAdminActions = ['getKpis', 'reactivate', 'restrict'];
+
     public $attributeOrder = 't.last_attempt_at DESC';
     public $extraValues = ['idCampaign' => 'name'];
 
@@ -181,7 +183,14 @@ class CampaignfailedanalyticsController extends Controller
         $idCampaign = (int) Yii::app()->request->getParam('id_campaign');
         $date = Yii::app()->request->getParam('date') ?: date('Y-m-d');
 
-        $kpis = CampaignAnalyticsService::getSummaryKpis($idCampaign > 0 ? $idCampaign : null, $date);
+        $scope = null;
+        if ($idCampaign > 0) {
+            $this->requireCampaignAccess($idCampaign);
+        } elseif (($group = CampaignAccess::limitedAdminGroup()) !== null) {
+            $scope = ['sql' => CampaignAccess::campaignCondition('id_campaign'), 'params' => [':idgA0' => $group]];
+        }
+
+        $kpis = CampaignAnalyticsService::getSummaryKpis($idCampaign > 0 ? $idCampaign : null, $date, $scope);
         $mappedKpis = [
             'total_failures_today' => (int) ($kpis['total_fails'] ?? $kpis['total_failures_today'] ?? 0),
             'temporary_suspensions' => (int) ($kpis['suspended_today'] ?? $kpis['temp_suspended'] ?? $kpis['temporary_suspensions'] ?? 0),
@@ -201,6 +210,7 @@ class CampaignfailedanalyticsController extends Controller
             echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Unauthorized'), 'message' => Yii::t('zii', 'Unauthorized')]);
             exit;
         }
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canUpdate');
 
         $id = (int) Yii::app()->request->getParam('id');
         $number = Yii::app()->request->getParam('number');
@@ -223,6 +233,7 @@ class CampaignfailedanalyticsController extends Controller
             echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Campaign is required'), 'message' => Yii::t('zii', 'Campaign is required')]);
             exit;
         }
+        $this->requireCampaignAccess($idCampaign);
 
         try {
             // Solo la campaña de la fila seleccionada: el mismo número puede existir en agendas de otros clientes.
@@ -256,6 +267,7 @@ class CampaignfailedanalyticsController extends Controller
             echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Unauthorized'), 'message' => Yii::t('zii', 'Unauthorized')]);
             exit;
         }
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canUpdate');
 
         $id = (int) Yii::app()->request->getParam('id');
         $number = Yii::app()->request->getParam('number');
@@ -278,6 +290,7 @@ class CampaignfailedanalyticsController extends Controller
             echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Campaign is required'), 'message' => Yii::t('zii', 'Campaign is required')]);
             exit;
         }
+        $this->requireCampaignAccess($idCampaign);
 
         try {
             // La restricción queda a nombre del cliente dueño de la campaña y solo afecta a sus agendas.

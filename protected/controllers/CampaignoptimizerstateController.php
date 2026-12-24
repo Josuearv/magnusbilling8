@@ -4,7 +4,7 @@
  *
  * MagnusBilling 8 - Campaign Optimizer
  */
-class CampaignoptimizerstateController extends Controller
+class CampaignoptimizerstateController extends CampaignScopedController
 {
     public $attributeOrder = 't.id DESC';
     public $extraValues = ['idCampaign' => 'name', 'idPhonenumber' => 'number'];
