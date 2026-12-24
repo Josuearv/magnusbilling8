@@ -16,8 +16,10 @@ class CampaignRestrictionService
      * @param string|null $localDate
      * @return array ['eligible' => bool, 'reason' => string|null, 'mode' => string]
      */
-    public static function checkEligibility($idCampaign, $idPhonenumber, $idUserOwner, $destination, $localDate = null, $legacyDestination = null)
+    public static function checkEligibility($idCampaign, $idPhonenumber, $idUserOwner, $destination, $localDate = null, $legacyDestination = null, array $context = null)
     {
+        // $context: lo que el llamador ya tiene cargado para todo un lote de la misma campaña.
+        // 'config' es la configuración activa (false si no hay) y 'campaign' el modelo de la campaña.
         // Antes las restricciones se guardaban con el prefijo de la troncal; se siguen reconociendo.
         $legacyDestination = ($legacyDestination !== null && (string) $legacyDestination !== '') ? (string) $legacyDestination : (string) $destination;
 
@@ -25,7 +27,9 @@ class CampaignRestrictionService
         $canonical = CampaignAttemptService::normalizeCanonicalNumber($destination);
 
         // 1. Obtener configuración del optimizador para la campaña
-        $config = CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $idCampaign]);
+        $config = ($context !== null && array_key_exists('config', $context))
+            ? $context['config']
+            : CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $idCampaign]);
         if (!$config) {
             return ['eligible' => true, 'reason' => null, 'mode' => 'NONE'];
         }
@@ -70,7 +74,9 @@ class CampaignRestrictionService
         }
 
         // 4. Verificar restricciones de la campaña si restrict_phone está habilitado
-        $campaign = Campaign::model()->findByPk((int) $idCampaign);
+        $campaign = ($context !== null && ! empty($context['campaign']))
+            ? $context['campaign']
+            : Campaign::model()->findByPk((int) $idCampaign);
         if ($campaign && $campaign->restrict_phone == 1) {
             $isRestrictedCampaign = Yii::app()->db->createCommand(
                 "SELECT COUNT(*) FROM pkg_campaign_restrict_phone WHERE number = :dest"

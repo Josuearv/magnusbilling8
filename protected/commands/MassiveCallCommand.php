@@ -30,8 +30,28 @@ class MassiveCallCommand extends ConsoleCommand
         }
     }
 
+    /** Seconds after which a pass leaves no room before the next minute starts. */
+    const SLOW_PASS_SECONDS = 50;
+
+    public static function isSlowPass($seconds)
+    {
+        return $seconds >= self::SLOW_PASS_SECONDS;
+    }
+
+    /**
+     * Seconds from now at which call number $position (0 = first) of a minute at $frequency calls
+     * per minute leaves: the first at +1 s and the rest spread evenly, all inside the minute.
+     */
+    public static function callDelay($position, $frequency)
+    {
+        return 1 + (int) floor($position * 60 / max(1, (int) $frequency));
+    }
+
     private function dispatch($args)
     {
+        $startedAt    = microtime(true);
+        $scheduledRun = ! (isset($args[0]) && (int) $args[0] > 0);
+
         $lockPath = sys_get_temp_dir() . '/magnusbilling-campaign-dispatch.lock';
         $lock     = @fopen($lockPath, 'c');
         if ($lock !== false) {
@@ -39,8 +59,31 @@ class MassiveCallCommand extends ConsoleCommand
         }
         if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
             echo Yii::t('zii', 'Another campaign dispatch is already in progress. Wait a moment and try again.') . "\n";
+            if ($scheduledRun) {
+                // The calls of this minute are not sent: the previous pass is still running.
+                Yii::log('MassiveCall: minute skipped, the previous pass is still running.', CLogger::LEVEL_ERROR, 'massivecall');
+            }
             return 1;
         }
+
+        try {
+            return $this->dispatchCampaigns($args, $totalQueued, $campaignsDone);
+        } finally {
+            $seconds = microtime(true) - $startedAt;
+            if ($scheduledRun) {
+                $summary = sprintf('MassiveCall: %d campaign(s), %d call(s) queued in %.1f s', (int) $campaignsDone, (int) $totalQueued, $seconds);
+                echo $summary . "\n";
+                if (self::isSlowPass($seconds)) {
+                    Yii::log($summary . '. The pass is close to one minute: the next one may be skipped.', CLogger::LEVEL_ERROR, 'massivecall');
+                }
+            }
+        }
+    }
+
+    private function dispatchCampaigns($args, &$totalQueued, &$campaignsDone)
+    {
+        $totalQueued   = 0;
+        $campaignsDone = 0;
 
         $magnusDir = '/usr/local/src/magnus';
         $soundsDir = '/usr/local/src/magnus/sounds';
@@ -228,6 +271,14 @@ class MassiveCallCommand extends ConsoleCommand
                 }
             }
 
+            // Loaded once per campaign instead of once per number.
+            $optConfig = class_exists('CampaignOptimizerConfig')
+                ? (CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $campaign->id]) ?: false)
+                : false;
+            $optEnforced    = $optConfig && in_array($optConfig->mode, ['ACTIVE', 'ENFORCING'], true);
+            $audioVersionId = class_exists('CampaignAudioService') ? CampaignAudioService::getActiveAudioVersionId((int) $campaign->id) : null;
+            $attemptContext = ['config' => $optConfig, 'campaign' => $campaign];
+
             if (UserCreditManager::checkGlobalCredit($id_user) === false) {
                 if ($idCampaign > 0) {
                     echo Yii::t('zii', 'User "{username}" has insufficient credit to make calls.', ['{username}' => $username]) . "\n";
@@ -315,18 +366,8 @@ class MassiveCallCommand extends ConsoleCommand
                 continue;
             }
 
-            if ($campaign->frequency <= 60) {
-                //se for menos de 60 por minutos divido 60 pela frequncia e depois somo o resultado para mandar 1 chamada a cada segundos resultante da divisao.
-                $sleep = 60 / $campaign->frequency;
-            } else {
-                //divido a frequencia por 60 e depois mando o resultado em cada segundo.
-                $sleep = $campaign->frequency / 60;
-            }
-
-            $i           = 0;
             $callsQueued = 0;
             $ids         = [];
-            $sleepNext   = 1;
 
             foreach ($modelPhoneNumber as $phone) {
                 $ids[] = $phone->id;
@@ -343,7 +384,6 @@ class MassiveCallCommand extends ConsoleCommand
             );
 
             foreach ($modelPhoneNumber as $phone) {
-                $i++;
 
                 $name_number = $phone->name;
                 $destination = $phone->number;
@@ -406,9 +446,17 @@ class MassiveCallCommand extends ConsoleCommand
                 }
                 $modelTrunkGroupTrunk = TrunkGroupTrunk::model()->findAllBySql($sql);
 
+                // Each number uses the trunk of its own route. Without this the values of the
+                // previous number stayed in place and the call left through that trunk.
+                $idTrunk      = 0;
+                $trunkcode    = '';
+                $trunkprefix  = '';
+                $removeprefix = '';
+                $providertech = '';
+
                 foreach ($modelTrunkGroupTrunk as $key => $trunk) {
                     $modelTrunk = Trunk::model()->findByPk((int) $trunk->id_trunk);
-                    if ($modelTrunk->status == 0 || $phone->try > 0) {
+                    if (! $modelTrunk || $modelTrunk->status == 0) {
                         continue;
                     }
                     $idTrunk      = $modelTrunk->id;
@@ -419,7 +467,10 @@ class MassiveCallCommand extends ConsoleCommand
                     break;
                 }
 
-                if (! isset($idTrunk) || $idTrunk < 1) {
+                if ($idTrunk < 1) {
+                    if ($this->debug >= 1) {
+                        echo "NO ACTIVE TRUNK TO CALL " . $destination . "\n\n";
+                    }
                     continue;
                 }
 
@@ -447,10 +498,6 @@ class MassiveCallCommand extends ConsoleCommand
                 $attemptUuid = "";
                 if (class_exists("CampaignAttemptService")) {
                     try {
-                        $audioVersionId = null;
-                        if (class_exists("CampaignAudioService")) {
-                            $audioVersionId = CampaignAudioService::getActiveAudioVersionId((int) $campaign->id);
-                        }
                         $attempt = CampaignAttemptService::reserveAttempt(
                             (int) $campaign->id,
                             (int) $phone->id,
@@ -458,30 +505,23 @@ class MassiveCallCommand extends ConsoleCommand
                             (string) $extension, // número marcado, sin el prefijo de la troncal
                             (int) $idTrunk,
                             $audioVersionId,
-                            (string) $destination // con prefijo de troncal: solo para restricciones guardadas así
+                            (string) $destination, // con prefijo de troncal: solo para restricciones guardadas así
+                            $attemptContext
                         );
                         if ($attempt) {
                             $attemptId = (int) $attempt->id;
                             $attemptUuid = (string) $attempt->attempt_uuid;
-                        } else {
-                            if (class_exists('CampaignOptimizerConfig')) {
-                                $optConfig = CampaignOptimizerConfig::model()->find(
-                                    'id_campaign = :c AND activated = 1',
-                                    [':c' => (int) $campaign->id]
-                                );
-                                if ($optConfig && ($optConfig->mode === 'ACTIVE' || $optConfig->mode === 'ENFORCING')) {
-                                    if ($this->debug >= 1) {
-                                        echo "Skipping phone " . $destination . ": rejected by CampaignOptimizer policy (quota exhausted or suspended).\n";
-                                    }
-                                    // No hubo llamada: se deshace el intento contado al seleccionar el número.
-                                    // Sigue pendiente (2) y vuelve con el reproceso; devolverlo a activo haría
-                                    // que se eligiera en cada pasada y frenaría el auto-reproceso.
-                                    Yii::app()->db->createCommand(
-                                        'UPDATE pkg_phonenumber SET try = GREATEST(try - 1, 0) WHERE id = :id'
-                                    )->bindValue(':id', (int) $phone->id, PDO::PARAM_INT)->execute();
-                                    continue;
-                                }
+                        } elseif ($optEnforced) {
+                            if ($this->debug >= 1) {
+                                echo "Skipping phone " . $destination . ": rejected by CampaignOptimizer policy (quota exhausted or suspended).\n";
                             }
+                            // No hubo llamada: se deshace el intento contado al seleccionar el número.
+                            // Sigue pendiente (2) y vuelve con el reproceso; devolverlo a activo haría
+                            // que se eligiera en cada pasada y frenaría el auto-reproceso.
+                            Yii::app()->db->createCommand(
+                                'UPDATE pkg_phonenumber SET try = GREATEST(try - 1, 0) WHERE id = :id'
+                            )->bindValue(':id', (int) $phone->id, PDO::PARAM_INT)->execute();
+                            continue;
                         }
                     } catch (Exception $e) {
                         if ($this->debug >= 1) {
@@ -526,11 +566,14 @@ class MassiveCallCommand extends ConsoleCommand
                 }
                 $reportValues .= '(' . $campaign->id . ', ' . $phone->id . ', ' . $id_user . ', ' . $idTrunk . ' , ' . time() . '),';
 
+                // Calls are spread over the minute by the calls really queued, so a skipped number leaves no gap.
+                $sleepNext = self::callDelay($callsQueued, $campaign->frequency);
+
                 try {
                     AsteriskAccess::generateCallFile($call, $sleepNext);
                     $callsQueued++;
-                    if ($attemptId > 0 && class_exists("CampaignAttemptService")) {
-                        CampaignAttemptService::markDispatched($attemptId, null, null, (int) $sleepNext);
+                    if ($attempt && class_exists("CampaignAttemptService")) {
+                        CampaignAttemptService::markDispatched($attempt, null, null, (int) $sleepNext);
                     }
                 } catch (Exception $e) {
                     if ($attemptId > 0 && class_exists("CampaignAttemptService")) {
@@ -541,16 +584,10 @@ class MassiveCallCommand extends ConsoleCommand
                     }
                     continue;
                 }
-                if ($campaign->frequency <= 60) {
-                    $sleepNext += $sleep;
-                } else {
-                    //a cada multiplo do resultado, passo para o proximo segundo
-                    if (($i % $sleep) == 0) {
-                        $sleepNext += 1;
-                    }
-                }
                 $ids[] = $phone->id;
             }
+            $totalQueued += $callsQueued;
+            $campaignsDone++;
             if (strlen($reportValues)) {
                 CampaignReport::insertReport(substr($reportValues, 0, -1));
             }

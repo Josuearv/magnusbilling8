@@ -8,6 +8,8 @@
  *
  * El valor elegido se escribe en $campaign->callerid, así que la campaña deja de decir
  * 'DYNAMIC' tras la primera llamada: por eso se recuerda aparte qué campañas rotan.
+ *
+ * Los Caller ID del dueño se leen una vez por campaña en cada pasada y se elige en memoria.
  */
 
 if (! isset($dynamicCallerIdCampaigns)) {
@@ -20,14 +22,15 @@ if (strtoupper(trim((string) $campaign->callerid)) === 'DYNAMIC') {
 
 if (isset($dynamicCallerIdCampaigns[(int) $campaign->id])) {
 
-    $cid = Yii::app()->db->createCommand(
-        "SELECT cid FROM pkg_callerid
-         WHERE id_user = :id_user AND activated IN ('1', 't')
-         ORDER BY RAND() LIMIT 1"
-    )->bindValue(':id_user', (int) $campaign->id_user, PDO::PARAM_INT)->queryScalar();
+    if (! isset($dynamicCallerIdPool[(int) $campaign->id])) {
+        $dynamicCallerIdPool[(int) $campaign->id] = array_values(array_filter(Yii::app()->db->createCommand(
+            "SELECT cid FROM pkg_callerid WHERE id_user = :id_user AND activated IN ('1', 't')"
+        )->bindValue(':id_user', (int) $campaign->id_user, PDO::PARAM_INT)->queryColumn(), 'strlen'));
+    }
+    $pool = $dynamicCallerIdPool[(int) $campaign->id];
 
-    if (! empty($cid)) {
-        $campaign->callerid = $cid;
+    if ($pool) {
+        $campaign->callerid = $pool[mt_rand(0, count($pool) - 1)];
     } else {
         // Sin números propios la llamada sale sin Caller ID: 'DYNAMIC' no es un número válido.
         $campaign->callerid = '';

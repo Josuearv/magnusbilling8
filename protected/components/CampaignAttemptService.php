@@ -44,7 +44,7 @@ class CampaignAttemptService
      * @param int|null $audioVersionId
      * @return CampaignOptimizerAttempt|null
      */
-    public static function reserveAttempt($idCampaign, $idPhonenumber, $idUserOwner, $originalNumber, $idTrunk = null, $audioVersionId = null, $legacyNumber = null)
+    public static function reserveAttempt($idCampaign, $idPhonenumber, $idUserOwner, $originalNumber, $idTrunk = null, $audioVersionId = null, $legacyNumber = null, array $context = null)
     {
         $quotaReserved = false;
         $localDate     = date('Y-m-d');
@@ -59,7 +59,8 @@ class CampaignAttemptService
                 (int) $idUserOwner,
                 (string) $originalNumber,
                 $localDate,
-                $legacyNumber
+                $legacyNumber,
+                $context
             );
 
             // Si no es elegible y la campaña está en modo ACTIVE o ENFORCING, se rechaza la llamada
@@ -69,7 +70,9 @@ class CampaignAttemptService
 
             // 2. Reservar cupo diario
             $maxAttempts = 6;
-            $config = CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $idCampaign]);
+            $config = ($context !== null && array_key_exists('config', $context))
+                ? $context['config']
+                : CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $idCampaign]);
             if ($config) {
                 $maxAttempts = (int) $config->max_daily_attempts;
             }
@@ -123,7 +126,7 @@ class CampaignAttemptService
     /**
      * Marca un intento como despachado al spooler de Asterisk y consolida el cupo.
      *
-     * @param int $attemptId
+     * @param int|CampaignOptimizerAttempt $attemptId El intento recién reservado, o su id (se lee de la base)
      * @param string|null $uniqueid
      * @param int|null $idServer
      * @param int $delaySeconds Segundos hasta que Asterisk tomará el archivo .call (programado a futuro)
@@ -134,7 +137,12 @@ class CampaignAttemptService
         try {
             // dispatched_at es la hora en que la llamada sale de verdad, no la de escritura del archivo.
             $now = date('Y-m-d H:i:s', time() + max(0, (int) $delaySeconds));
-            $attempt = CampaignOptimizerAttempt::model()->findByPk((int) $attemptId);
+            if ($attemptId instanceof CampaignOptimizerAttempt) {
+                $attempt   = $attemptId;
+                $attemptId = (int) $attempt->id;
+            } else {
+                $attempt = CampaignOptimizerAttempt::model()->findByPk((int) $attemptId);
+            }
             if ($attempt) {
                 $localDate = date('Y-m-d', strtotime($attempt->reserved_at));
                 CampaignRestrictionService::commitDispatchedQuota(
