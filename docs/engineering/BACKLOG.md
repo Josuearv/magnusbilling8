@@ -18,7 +18,9 @@ Base de observación: `development` SHA `d628fa158bd95cfb1a5da450c3ddf4d473e6807
 
 - **[CODIGO]** `protected/commands/MassiveCallBeforeDial.php` contiene una condición que puede elegir un Caller ID aleatorio con cualquier valor no vacío y una consulta sin filtro explícito por propietario.
 - **[RIESGO HIPOTÉTICO]** reemplazo de Caller ID fijo y uso cruzado de números.
-- **[PENDIENTE]** confirmar contrato de producto, schema, escenarios fijo/DYNAMIC/vacío, dos clientes, número ajeno y archivo `.call` en laboratorio. No modificar automáticamente.
+- **[DECISION 2026-12-24, propietario del fork]** solo rota una campaña cuyo Caller ID es `DYNAMIC`, y únicamente entre los Caller ID activos de su dueño (`pkg_callerid.id_user`). Un Caller ID fijo se respeta. Si el dueño no tiene números, la llamada sale sin Caller ID.
+- **[OBSERVADO]** `php script/test-optimizer-db.php` (MariaDB de prueba, sin Asterisk): escenarios DYNAMIC con números propios, fijo, y DYNAMIC sin números con 30 números de otro cliente; se verifica la línea `Callerid:` de los archivos `.call`.
+- **[PENDIENTE]** llamada real en laboratorio (presentación del Caller ID por el trunk) y revisar en producción qué campañas dependían del reemplazo de un Caller ID fijo o de números cargados bajo otro usuario antes de desplegar.
 
 ## MB8-BE-004 · Resultado de CampaignOptimizer (P1)
 

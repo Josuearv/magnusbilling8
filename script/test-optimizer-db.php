@@ -393,5 +393,59 @@ $other = CampaignRestrictionService::checkEligibility(62, 302, 3, '573009990001'
 check('the restricted number is not eligible for its owner', $own['eligible'] === false, json_encode($own));
 check('the other client can still call the number', $other['eligible'] === true, json_encode($other));
 
+// ---------------------------------------------------------------------------
+// Caller ID hook: rotate only DYNAMIC campaigns, only among the owner's numbers
+// ---------------------------------------------------------------------------
+function callerIdsDialed($campaignCallerId, array $ownerCids)
+{
+    global $wide;
+    resetData();
+    run('DELETE FROM pkg_callerid');
+    addRouting('99');
+    clearSpool();
+    addUser(2, 'otherClient');
+    for ($i = 1; $i <= 30; $i++) {
+        run("INSERT INTO pkg_callerid (cid, id_user, activated) VALUES (:cid, 2, 1)", [':cid' => '57999900' . sprintf('%02d', $i)]);
+    }
+    foreach ($ownerCids as $cid) {
+        run("INSERT INTO pkg_callerid (cid, id_user, activated) VALUES (:cid, 1, 1)", [':cid' => $cid]);
+    }
+    addPhonebook(14, 1);
+    addCampaign(70, 1, [14], array_merge($wide, allDays(), [
+        'daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60, 'callerid' => $campaignCallerId,
+    ]));
+    addAudio(70);
+    for ($i = 1; $i <= 6; $i++) {
+        addNumber(400 + $i, 14, '57300555000' . $i, 1, 0);
+    }
+    runCommand('MassiveCall');
+
+    $dialed = [];
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        if (preg_match('/^Callerid: (.*)$/m', file_get_contents($file), $m)) {
+            $dialed[] = trim($m[1]);
+        }
+    }
+    sort($dialed);
+    return $dialed;
+}
+
+$dialed = callerIdsDialed('DYNAMIC', ['5711110001', '5711110002']);
+check(
+    'a DYNAMIC campaign rotates only among its owner\'s Caller IDs',
+    count($dialed) === 6 && array_diff($dialed, ['5711110001', '5711110002']) === [],
+    implode(',', $dialed)
+);
+
+$dialed = callerIdsDialed('5712345678', ['5711110001', '5711110002']);
+check('a fixed Caller ID is dialed as configured', $dialed === array_fill(0, 6, '5712345678'), implode(',', $dialed));
+
+$dialed = callerIdsDialed('DYNAMIC', []);
+check(
+    'a DYNAMIC campaign whose owner has no Caller IDs never borrows another client\'s number',
+    count($dialed) === 6 && array_unique($dialed) === [''],
+    implode(',', $dialed)
+);
+
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);

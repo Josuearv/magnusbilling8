@@ -386,7 +386,7 @@ Para cualquier desarrollo que toque llamadas, troncales o numeración:
    * Esto escribe en `/var/spool/asterisk/outgoing/.magnusbilling-tmp/` y mueve atómicamente el archivo a `/var/spool/asterisk/outgoing/` para evitar que Asterisk lea archivos a medio escribir.
 3. **Hook MassiveCall (`MassiveCallBeforeDial.php`)**:
    * Toda lógica previa a la salida de una llamada masiva debe integrarse en este archivo.
-   * La rotación actual requiere auditoría: no asumir que una selección global de números ni que la condición del hook son seguras entre clientes. Ver docs/engineering/BACKLOG.md.
+   * Rotación de Caller ID: solo para campañas con Caller ID `DYNAMIC` y solo entre los números activos del dueño de la campaña (`pkg_callerid.id_user`); un Caller ID fijo se respeta. Ver MB8-BE-003 en docs/engineering/BACKLOG.md.
 
 ---
 
@@ -446,7 +446,7 @@ Hay dos scripts PHP sin dependencias externas. Ejecutarlos antes de comitear cam
 | Script | Qué cubre | Requisitos |
 | :--- | :--- | :--- |
 | `php script/test-csv-import-sql.php` | Que ni las cabeceras ni el delimitador del CSV lleguen al `LOAD DATA`. | Solo PHP (usa una BD simulada). |
-| `php script/test-optimizer-db.php` | Auto-reproceso, alcance del reproceso manual, zona horaria por campaña, cupo con prefijo de troncal, hora real de despacho, `Reactivar`/`Restringir`. | MariaDB con `script/database.sql` cargado. **Borra filas** de las tablas de campañas: solo arranca si el `dbname` de `/etc/asterisk/res_config_mysql.conf` termina en `_test`. Nunca apuntarlo a producción. |
+| `php script/test-optimizer-db.php` | Auto-reproceso, alcance del reproceso manual, zona horaria por campaña, cupo con prefijo de troncal, hora real de despacho, `Reactivar`/`Restringir`, rotación de Caller ID. | MariaDB con `script/database.sql` cargado. **Borra filas** de las tablas de campañas: solo arranca si el `dbname` de `/etc/asterisk/res_config_mysql.conf` termina en `_test`. Nunca apuntarlo a producción. |
 
 El segundo ejecuta `cron.php MassiveCall` y `cron.php PhoneBooksReprocess` reales contra esa base y escribe archivos `.call` en `/var/spool/asterisk/outgoing`, así que debe correrse en una máquina sin Asterisk en servicio. No prueba Asterisk, AGI, cobro ni la interfaz.
 
