@@ -72,7 +72,12 @@ class CampaignAttemptService
                 $maxAttempts = (int) $config->max_daily_attempts;
             }
 
-            CampaignRestrictionService::reserveQuota((int) $idUserOwner, $canonical, $localDate, $maxAttempts);
+            // La reserva es atómica en la base de datos: si otro marcador tomó el último cupo entre la
+            // comprobación anterior y esta línea, aquí se rechaza. Un error al reservar también rechaza.
+            $quotaReserved = CampaignRestrictionService::reserveQuota((int) $idUserOwner, $canonical, $localDate, $maxAttempts);
+            if (!$quotaReserved && ($eligibility['mode'] === 'ACTIVE' || $eligibility['mode'] === 'ENFORCING')) {
+                return null;
+            }
 
             // 3. Crear registro de intento
             $uuid = self::generateUuidV4();
@@ -90,6 +95,8 @@ class CampaignAttemptService
 
             if (!$eligibility['eligible'] && $eligibility['mode'] === 'OBSERVATION') {
                 $attempt->evidence_source = 'OBSERVATION_FLAG: ' . $eligibility['reason'];
+            } elseif (!$quotaReserved && $eligibility['mode'] === 'OBSERVATION') {
+                $attempt->evidence_source = 'OBSERVATION_FLAG: DAILY_LIMIT_REACHED';
             }
 
             if ($attempt->save()) {
@@ -181,6 +188,43 @@ class CampaignAttemptService
             Yii::log('Error in markCancelled: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
             return false;
         }
+    }
+
+    /**
+     * Cierra las reservas que un marcador interrumpido dejó sin despachar y libera su cupo.
+     * Quedan como UNKNOWN: no hubo llamada, así que no cuentan como fallo del contacto.
+     *
+     * @param int $olderThanSeconds
+     * @return int Reservas cerradas
+     */
+    public static function expireStaleReservations($olderThanSeconds = 600)
+    {
+        $closed = 0;
+        try {
+            $db   = Yii::app()->db;
+            $rows = $db->createCommand(
+                "SELECT id, id_user_owner, canonical_number, DATE(reserved_at) AS local_date
+                 FROM pkg_campaign_optimizer_attempt
+                 WHERE status = 'RESERVED' AND reserved_at < DATE_SUB(NOW(), INTERVAL :age SECOND)
+                 ORDER BY id ASC LIMIT 1000"
+            )->bindValue(':age', max(60, (int) $olderThanSeconds), PDO::PARAM_INT)->queryAll();
+
+            foreach ($rows as $row) {
+                // El filtro por estado evita cerrar una reserva que justo acaba de despacharse.
+                $updated = $db->createCommand(
+                    "UPDATE pkg_campaign_optimizer_attempt
+                     SET status = 'UNKNOWN', evidence_source = 'STALE_RESERVATION', finalized_at = NOW()
+                     WHERE id = :id AND status = 'RESERVED'"
+                )->bindValue(':id', (int) $row['id'], PDO::PARAM_INT)->execute();
+                if ($updated > 0) {
+                    CampaignRestrictionService::releaseReservedQuota((int) $row['id_user_owner'], $row['canonical_number'], $row['local_date']);
+                    $closed++;
+                }
+            }
+        } catch (Exception $e) {
+            Yii::log('Error in expireStaleReservations: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
+        }
+        return $closed;
     }
 
     /**

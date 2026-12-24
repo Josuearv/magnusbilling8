@@ -224,6 +224,36 @@ class CampaignRestrictionService
     }
 
     /**
+     * Recalcula los contadores de resultado del día a partir de los intentos. El script de
+     * llamada (AGI) cierra los intentos contestados y los de contestador con su propio SQL,
+     * sin pasar por recordResultQuota(), así que el incremento uno a uno se queda corto.
+     *
+     * @return int Filas de cupo actualizadas
+     */
+    public static function refreshDailyResultCounters()
+    {
+        try {
+            return (int) Yii::app()->db->createCommand(
+                "UPDATE pkg_campaign_optimizer_daily d
+                 INNER JOIN (
+                    SELECT id_user_owner, canonical_number, DATE(reserved_at) AS local_date,
+                           SUM(status = 'ANSWERED') AS answered,
+                           SUM(status IN ('BUSY', 'NOANSWER', 'FAILED', 'CONGESTION', 'CANCEL', 'TIMED_OUT')) AS failed
+                    FROM pkg_campaign_optimizer_attempt
+                    WHERE reserved_at >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+                    GROUP BY id_user_owner, canonical_number, DATE(reserved_at)
+                 ) a ON a.id_user_owner = d.id_user_owner
+                    AND a.canonical_number = d.canonical_number
+                    AND a.local_date = d.local_date
+                 SET d.answered_count = a.answered, d.failed_count = a.failed"
+            )->execute();
+        } catch (Exception $e) {
+            Yii::log('Error in refreshDailyResultCounters: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
+            return 0;
+        }
+    }
+
+    /**
      * Aplica suspensión temporal de contacto por fallos reiterados en el día local.
      *
      * @param int $idCampaign

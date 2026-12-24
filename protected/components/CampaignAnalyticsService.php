@@ -233,6 +233,10 @@ class CampaignAnalyticsService
                 CampaignResultAdapter::reconcileDispatchedAttempts(1000);
             }
 
+            // 3.1 Cerrar reservas abandonadas y poner al día los contadores del cupo diario
+            CampaignAttemptService::expireStaleReservations();
+            CampaignRestrictionService::refreshDailyResultCounters();
+
             // 4. Sincronizar y consolidar pkg_campaign_failed_analytics desde pkg_campaign_optimizer_attempt (últimos 7 días)
             $db->createCommand(
                 "INSERT INTO pkg_campaign_failed_analytics

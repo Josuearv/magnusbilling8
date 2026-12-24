@@ -472,6 +472,12 @@ class MassiveCallCommand extends ConsoleCommand
                                     if ($this->debug >= 1) {
                                         echo "Skipping phone " . $destination . ": rejected by CampaignOptimizer policy (quota exhausted or suspended).\n";
                                     }
+                                    // No hubo llamada: se deshace el intento contado al seleccionar el número.
+                                    // Sigue pendiente (2) y vuelve con el reproceso; devolverlo a activo haría
+                                    // que se eligiera en cada pasada y frenaría el auto-reproceso.
+                                    Yii::app()->db->createCommand(
+                                        'UPDATE pkg_phonenumber SET try = GREATEST(try - 1, 0) WHERE id = :id'
+                                    )->bindValue(':id', (int) $phone->id, PDO::PARAM_INT)->execute();
                                     continue;
                                 }
                             }
