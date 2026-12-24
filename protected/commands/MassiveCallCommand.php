@@ -33,8 +33,123 @@ class MassiveCallCommand extends ConsoleCommand
     /** Seconds after which a pass leaves no room before the next minute starts. */
     const SLOW_PASS_SECONDS = 50;
 
+    /**
+     * Times a campaign may pick more numbers in one pass to replace the ones the optimizer
+     * rejected. Bounded so that a list where everything is rejected is not walked in one minute.
+     */
+    const REFILL_ROUNDS = 2;
+
     /** Totals of the pass, for its summary line. */
-    private $passStats = ['campaigns' => 0, 'calls' => 0, 'noTrunk' => 0];
+    private $passStats = ['campaigns' => 0, 'calls' => 0, 'noTrunk' => 0, 'rejected' => 0];
+
+    /** Trunks and trunk group members already read in this pass. */
+    private $trunks        = [];
+    private $routeTrunkIds = [];
+
+    /** Numbers of the current round that the optimizer rejected, and what was read for the round. */
+    private $roundRejected = 0;
+    private $roundContext  = [];
+
+    /** Active numbers of the phonebooks, phonebook by phonebook and the oldest first (the ix_dial order). */
+    private function pickNumbers(array $phonebooks, $limit)
+    {
+        $criteria = new CDbCriteria();
+        $criteria->addInCondition('id_phonebook', $phonebooks);
+        $criteria->addCondition('status = :key AND creationdate < :key1');
+        $criteria->params[':key']  = 1;
+        $criteria->params[':key1'] = date('Y-m-d H:i:s');
+        $criteria->limit           = (int) $limit;
+        $criteria->order           = 'id_phonebook ASC, creationdate ASC, id ASC';
+
+        return PhoneNumber::model()->findAll($criteria);
+    }
+
+    /**
+     * The numbers a campaign dials in this pass, one by one. Each round is marked as taken
+     * (pending, one more try) before its first number is returned. When the optimizer is enforcing
+     * and rejected numbers of a round, as many more are picked, so that rejected numbers do not
+     * use up the calls of the minute.
+     *
+     * @param PhoneNumber[] $numbers The first round, already picked
+     * @param array $context What is passed to the optimizer for every number of the campaign
+     */
+    private function numbersToDial(array $numbers, array $phonebooks, $campaign, $idUser, $optConfig, $refill, array $context)
+    {
+        for ($round = 0; isset($numbers[0]); $round++) {
+            $taken = [];
+            foreach ($numbers as $phone) {
+                $taken[(int) $phone->id] = (string) $phone->number;
+            }
+
+            $criteria = new CDbCriteria();
+            $criteria->addInCondition('id', array_keys($taken));
+            PhoneNumber::model()->updateAll(['status' => '2', 'try' => new CDbExpression('try + 1')], $criteria);
+
+            $this->roundRejected = 0;
+            $this->roundContext  = $context;
+            if ($optConfig && class_exists('CampaignRestrictionService')) {
+                try {
+                    // One read for the round instead of two per number.
+                    $this->roundContext += CampaignRestrictionService::preloadBatch((int) $campaign->id, (int) $idUser, $taken, date('Y-m-d'));
+                } catch (Exception $e) {
+                    // Without it every number is looked up on its own, as before.
+                }
+            }
+
+            foreach ($numbers as $phone) {
+                yield $phone;
+            }
+
+            if (! $refill || $this->roundRejected === 0 || $round >= self::REFILL_ROUNDS) {
+                return;
+            }
+            $numbers = $this->pickNumbers($phonebooks, $this->roundRejected);
+        }
+    }
+
+    /**
+     * Trunks of a route in the order they are tried: as listed (type 1 and any type without a rule
+     * of its own, such as "Weight"), at random (2) or the cheapest for the prefix first (3).
+     * The members of a group are read once per pass.
+     */
+    private function trunkIdsOfRoute($type, $idGroup, $idPrefix)
+    {
+        $type = (int) $type;
+        $key  = $type === 3 ? '3:' . (int) $idGroup . ':' . (int) $idPrefix : '1:' . (int) $idGroup;
+
+        if (! isset($this->routeTrunkIds[$key])) {
+            $params = [':g' => (int) $idGroup];
+            if ($type === 3) {
+                $sql          = "SELECT *, (SELECT buyrate FROM pkg_rate_provider WHERE id_provider = tr.id_provider AND id_prefix = :p LIMIT 1) AS buyrate  FROM pkg_trunk_group_trunk t  JOIN pkg_trunk tr ON t.id_trunk = tr.id WHERE id_trunk_group = :g ORDER BY buyrate IS NULL , buyrate ";
+                $params[':p'] = (int) $idPrefix;
+            } else {
+                $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = :g ORDER BY id ASC";
+            }
+            $ids = [];
+            foreach (TrunkGroupTrunk::model()->findAllBySql($sql, $params) as $member) {
+                $ids[] = (int) $member->id_trunk;
+            }
+            $this->routeTrunkIds[$key] = $ids;
+        }
+
+        $ids = $this->routeTrunkIds[$key];
+        if ($type === 2) {
+            shuffle($ids);
+        }
+
+        return $ids;
+    }
+
+    /** A trunk, read once per pass. */
+    private function trunkOfPass($idTrunk)
+    {
+        $idTrunk = (int) $idTrunk;
+        if (! array_key_exists($idTrunk, $this->trunks)) {
+            $this->trunks[$idTrunk] = Trunk::model()->findByPk($idTrunk) ?: null;
+        }
+
+        return $this->trunks[$idTrunk];
+    }
 
     /**
      * Cron starts a pass every minute. When the previous process is still alive the base class
@@ -89,6 +204,9 @@ class MassiveCallCommand extends ConsoleCommand
                 if ($this->passStats['noTrunk'] > 0) {
                     $summary .= sprintf(', %d without an active trunk', $this->passStats['noTrunk']);
                 }
+                if ($this->passStats['rejected'] > 0) {
+                    $summary .= sprintf(', %d rejected by the optimizer', $this->passStats['rejected']);
+                }
                 echo $summary . "\n";
                 if (self::isSlowPass($seconds)) {
                     Yii::log($summary . '. The pass is close to one minute: the next one may be skipped.', CLogger::LEVEL_ERROR, 'massivecall');
@@ -99,6 +217,8 @@ class MassiveCallCommand extends ConsoleCommand
 
     private function dispatchCampaigns($args)
     {
+        $this->trunks        = [];
+        $this->routeTrunkIds = [];
 
         $magnusDir = '/usr/local/src/magnus';
         $soundsDir = '/usr/local/src/magnus/sounds';
@@ -352,15 +472,7 @@ class MassiveCallCommand extends ConsoleCommand
                 continue;
             }
 
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition('id_phonebook', $ids_phone_books);
-            $criteria->addCondition('status = :key AND creationdate < :key1');
-            $criteria->params[':key']  = 1;
-            $criteria->params[':key1'] = date('Y-m-d H:i:s');
-            $criteria->limit           = $campaign->frequency;
-            // Phonebook by phonebook, the oldest numbers first: the order of the ix_dial index.
-            $criteria->order           = 'id_phonebook ASC, creationdate ASC, id ASC';
-            $modelPhoneNumber          = PhoneNumber::model()->findAll($criteria);
+            $modelPhoneNumber = $this->pickNumbers($ids_phone_books, $campaign->frequency);
 
             if ($this->debug >= 1) {
                 echo 'Found ' . count($modelPhoneNumber) . ' Numbers in Campaign ' . "\n";
@@ -390,24 +502,11 @@ class MassiveCallCommand extends ConsoleCommand
 
             $callsQueued    = 0;
             $noTrunk        = 0;
-            $ids            = [];
+            $rejected       = 0;
             $batchStartedAt = time();
 
-            foreach ($modelPhoneNumber as $phone) {
-                $ids[] = $phone->id;
-            }
-
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition('id', $ids);
-            PhoneNumber::model()->updateAll(
-                [
-                    'status' => '2',
-                    'try'    => new CDbExpression('try + 1'),
-                ],
-                $criteria
-            );
-
-            foreach ($modelPhoneNumber as $phone) {
+            // Each round is marked as taken (pending, one more try) before its numbers are dialed.
+            foreach ($this->numbersToDial($modelPhoneNumber, $ids_phone_books, $campaign, $id_user, $optConfig, $optEnforced, $attemptContext) as $phone) {
 
                 $name_number = $phone->name;
                 $destination = $phone->number;
@@ -461,18 +560,7 @@ class MassiveCallCommand extends ConsoleCommand
 
                 $searchTariff = $searchTariff[1];
 
-                $routeParams = [':g' => (int) $searchTariff[0]['id_trunk_group']];
-                if ($searchTariff[0]['trunk_group_type'] == 2) {
-                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = :g ORDER BY RAND()";
-                } else if ($searchTariff[0]['trunk_group_type'] == 3) {
-                    $sql = "SELECT *, (SELECT buyrate FROM pkg_rate_provider WHERE id_provider = tr.id_provider AND id_prefix = :p LIMIT 1) AS buyrate  FROM pkg_trunk_group_trunk t  JOIN pkg_trunk tr ON t.id_trunk = tr.id WHERE id_trunk_group = :g ORDER BY buyrate IS NULL , buyrate ";
-                    $routeParams[':p'] = (int) $searchTariff[0]['id_prefix'];
-                } else {
-                    // Type 1 (in order), and any type the dialer has no rule of its own for, such as "Weight".
-                    // Without this the query of the previous number was run again for this one.
-                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = :g ORDER BY id ASC";
-                }
-                $modelTrunkGroupTrunk = TrunkGroupTrunk::model()->findAllBySql($sql, $routeParams);
+                $routeTrunkIds = $this->trunkIdsOfRoute($searchTariff[0]['trunk_group_type'], $searchTariff[0]['id_trunk_group'], $searchTariff[0]['id_prefix']);
 
                 // Each number uses the trunk of its own route. Without this the values of the
                 // previous number stayed in place and the call left through that trunk.
@@ -482,8 +570,8 @@ class MassiveCallCommand extends ConsoleCommand
                 $removeprefix = '';
                 $providertech = '';
 
-                foreach ($modelTrunkGroupTrunk as $key => $trunk) {
-                    $modelTrunk = Trunk::model()->findByPk((int) $trunk->id_trunk);
+                foreach ($routeTrunkIds as $routeTrunkId) {
+                    $modelTrunk = $this->trunkOfPass($routeTrunkId);
                     if (! $modelTrunk || $modelTrunk->status == 0) {
                         continue;
                     }
@@ -535,12 +623,14 @@ class MassiveCallCommand extends ConsoleCommand
                             (int) $idTrunk,
                             $audioVersionId,
                             (string) $destination, // con prefijo de troncal: solo para restricciones guardadas así
-                            $attemptContext
+                            $this->roundContext
                         );
                         if ($attempt) {
                             $attemptId = (int) $attempt->id;
                             $attemptUuid = (string) $attempt->attempt_uuid;
                         } elseif ($optEnforced) {
+                            $rejected++;
+                            $this->roundRejected++;
                             if ($this->debug >= 1) {
                                 echo "Skipping phone " . $destination . ": rejected by CampaignOptimizer policy (quota exhausted or suspended).\n";
                             }
@@ -614,9 +704,9 @@ class MassiveCallCommand extends ConsoleCommand
                     }
                     continue;
                 }
-                $ids[] = $phone->id;
             }
             $this->passStats['calls'] += $callsQueued;
+            $this->passStats['rejected'] += $rejected;
             $this->passStats['campaigns']++;
             if ($noTrunk > 0) {
                 $this->passStats['noTrunk'] += $noTrunk;

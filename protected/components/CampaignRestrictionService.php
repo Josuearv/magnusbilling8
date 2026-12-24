@@ -20,6 +20,7 @@ class CampaignRestrictionService
     {
         // $context: lo que el llamador ya tiene cargado para todo un lote de la misma campaña.
         // 'config' es la configuración activa (false si no hay) y 'campaign' el modelo de la campaña.
+        // 'states', 'daily' y 'dailyDate' vienen de preloadBatch(); lo que no esté ahí se consulta.
         // Antes las restricciones se guardaban con el prefijo de la troncal; se siguen reconociendo.
         $legacyDestination = ($legacyDestination !== null && (string) $legacyDestination !== '') ? (string) $legacyDestination : (string) $destination;
 
@@ -38,10 +39,14 @@ class CampaignRestrictionService
         $maxAttempts = (int) $config->max_daily_attempts;
 
         // 2. Verificar estado de política de la campaña (pkg_campaign_optimizer_state)
-        $state = CampaignOptimizerState::model()->find(
-            'id_campaign = :c AND id_phonenumber = :p',
-            [':c' => (int) $idCampaign, ':p' => (int) $idPhonenumber]
-        );
+        if ($context !== null && isset($context['states']) && array_key_exists((int) $idPhonenumber, $context['states'])) {
+            $state = $context['states'][(int) $idPhonenumber] ?: null;
+        } else {
+            $state = CampaignOptimizerState::model()->find(
+                'id_campaign = :c AND id_phonenumber = :p',
+                [':c' => (int) $idCampaign, ':p' => (int) $idPhonenumber]
+            );
+        }
 
         if ($state) {
             if ($state->policy_status === 'ADMIN_RESTRICTED') {
@@ -59,15 +64,22 @@ class CampaignRestrictionService
         }
 
         // 3. Verificar límite de cupo diario compartido (pkg_campaign_optimizer_daily)
-        $daily = Yii::app()->db->createCommand(
-            "SELECT (reserved_count + initiated_count) AS total_today
-             FROM pkg_campaign_optimizer_daily
-             WHERE id_user_owner = :owner AND canonical_number = :canon AND local_date = :date"
-        )->bindValues([
-            ':owner' => (int) $idUserOwner,
-            ':canon' => $canonical,
-            ':date'  => $localDate,
-        ])->queryScalar();
+        // La cuenta precargada es solo un descarte temprano: quien decide es reserveQuota(), que es
+        // atómica. Así un número repetido en el mismo lote sigue sin pasar del límite.
+        if ($context !== null && isset($context['daily'], $context['dailyDate']) && $context['dailyDate'] === $localDate
+            && ctype_digit((string) $canonical) && array_key_exists($canonical, $context['daily'])) {
+            $daily = $context['daily'][$canonical];
+        } else {
+            $daily = Yii::app()->db->createCommand(
+                "SELECT (reserved_count + initiated_count) AS total_today
+                 FROM pkg_campaign_optimizer_daily
+                 WHERE id_user_owner = :owner AND canonical_number = :canon AND local_date = :date"
+            )->bindValues([
+                ':owner' => (int) $idUserOwner,
+                ':canon' => $canonical,
+                ':date'  => $localDate,
+            ])->queryScalar();
+        }
 
         if ($daily !== false && (int) $daily >= $maxAttempts) {
             return ['eligible' => false, 'reason' => 'DAILY_LIMIT_REACHED', 'mode' => $mode];
@@ -90,24 +102,115 @@ class CampaignRestrictionService
         // 5. Verificar restricciones globales jerárquicas en pkg_restrict_phone
         // Reconoce dirección saliente (2 o 3), usuario propietario o admin (id_user = 1),
         // y coincidencia por longitud de prefijo descendente.
-        $restrictPhoneSql = "SELECT id FROM pkg_restrict_phone
-                             WHERE direction IN (2, 3)
-                               AND (id_user = :owner OR id_user = 1)
-                               AND (number = SUBSTRING(:dest, 1, LENGTH(number))
-                                    OR number = SUBSTRING(:legacy, 1, LENGTH(number)))
-                             ORDER BY LENGTH(number) DESC
-                             LIMIT 1";
-        $restrictedPhoneId = Yii::app()->db->createCommand($restrictPhoneSql)
-            ->bindValue(':owner', (int) $idUserOwner, PDO::PARAM_INT)
-            ->bindValue(':dest', $destination, PDO::PARAM_STR)
-            ->bindValue(':legacy', $legacyDestination, PDO::PARAM_STR)
-            ->queryScalar();
+        $restrictedPhoneId = self::findGlobalRestriction((int) $idUserOwner, (string) $destination, $legacyDestination);
 
         if ($restrictedPhoneId) {
             return ['eligible' => false, 'reason' => 'GLOBAL_RESTRICT_PHONE', 'mode' => $mode];
         }
 
         return ['eligible' => true, 'reason' => null, 'mode' => $mode];
+    }
+
+    /**
+     * Busca la regla de pkg_restrict_phone que impide llamar a un número (la más larga que coincida).
+     *
+     * Una regla aplica cuando su número es el comienzo del número marcado. Por eso solo pueden
+     * coincidir los comienzos de ese número: nombrarlos deja a la base usar el índice de `number`
+     * en vez de leer todas las reglas del cliente por cada llamada. La condición original se
+     * mantiene tal cual; la lista solo acota dónde buscar.
+     *
+     * @return int|false id de la regla, o false si ninguna aplica
+     */
+    private static function findGlobalRestriction($idUserOwner, $destination, $legacyDestination)
+    {
+        $params = [':owner' => (int) $idUserOwner, ':dest' => $destination, ':legacy' => $legacyDestination];
+        $narrow = '';
+
+        // SUBSTRING cuenta caracteres y substr() bytes: solo coinciden con texto ASCII.
+        if (! preg_match('/[^\x20-\x7E]/', $destination . $legacyDestination)) {
+            $beginnings = ['' => true];
+            foreach ([$destination, $legacyDestination] as $value) {
+                for ($length = 1; $length <= strlen($value); $length++) {
+                    $beginnings[substr($value, 0, $length)] = true;
+                }
+            }
+            $marks = [];
+            foreach (array_keys($beginnings) as $i => $beginning) {
+                $marks[]          = ':b' . $i;
+                $params[':b' . $i] = (string) $beginning;
+            }
+            $narrow = 'number IN (' . implode(', ', $marks) . ') AND ';
+        }
+
+        $command = Yii::app()->db->createCommand(
+            "SELECT id FROM pkg_restrict_phone
+             WHERE {$narrow}direction IN (2, 3)
+               AND (id_user = :owner OR id_user = 1)
+               AND (number = SUBSTRING(:dest, 1, LENGTH(number))
+                    OR number = SUBSTRING(:legacy, 1, LENGTH(number)))
+             ORDER BY LENGTH(number) DESC
+             LIMIT 1"
+        );
+        foreach ($params as $name => $value) {
+            $command->bindValue($name, $value, $name === ':owner' ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+
+        return $command->queryScalar();
+    }
+
+    /**
+     * Lee de una vez, para un lote de números de la misma campaña, lo que checkEligibility()
+     * consultaría número por número: el estado de política de cada contacto y lo ya usado hoy
+     * de su cupo. El resultado se añade al $context de checkEligibility() y reserveAttempt().
+     *
+     * @param int $idCampaign
+     * @param int $idUserOwner
+     * @param array $numbers [id de pkg_phonenumber => número]
+     * @param string $localDate Día local de la campaña (Y-m-d)
+     * @return array ['states' => [id => modelo|false], 'daily' => [número canónico => usados|false], 'dailyDate' => string]
+     */
+    public static function preloadBatch($idCampaign, $idUserOwner, array $numbers, $localDate)
+    {
+        $states = [];
+        $daily  = [];
+        foreach ($numbers as $idPhonenumber => $number) {
+            $states[(int) $idPhonenumber] = false;
+            $canonical                    = CampaignAttemptService::normalizeCanonicalNumber($number);
+            if (ctype_digit((string) $canonical)) {
+                $daily[$canonical] = false;
+            }
+        }
+
+        foreach (array_chunk(array_keys($states), 1000) as $ids) {
+            $criteria = new CDbCriteria();
+            $criteria->addCondition('id_campaign = :campaign');
+            $criteria->params[':campaign'] = (int) $idCampaign;
+            $criteria->addInCondition('id_phonenumber', $ids);
+            foreach (CampaignOptimizerState::model()->findAll($criteria) as $state) {
+                $states[(int) $state->id_phonenumber] = $state;
+            }
+        }
+
+        foreach (array_chunk(array_keys($daily), 1000) as $canonicals) {
+            $marks  = [];
+            $params = [':owner' => (int) $idUserOwner, ':date' => $localDate];
+            foreach ($canonicals as $i => $canonical) {
+                $marks[]          = ':n' . $i;
+                $params[':n' . $i] = (string) $canonical;
+            }
+            $rows = Yii::app()->db->createCommand(
+                'SELECT canonical_number, (reserved_count + initiated_count) AS total_today
+                 FROM pkg_campaign_optimizer_daily
+                 WHERE id_user_owner = :owner AND local_date = :date AND canonical_number IN (' . implode(', ', $marks) . ')'
+            )->bindValues($params)->queryAll();
+            foreach ($rows as $row) {
+                if (array_key_exists($row['canonical_number'], $daily)) {
+                    $daily[$row['canonical_number']] = (int) $row['total_today'];
+                }
+            }
+        }
+
+        return ['states' => $states, 'daily' => $daily, 'dailyDate' => $localDate];
     }
 
     /**
