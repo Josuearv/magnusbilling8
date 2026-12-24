@@ -33,14 +33,28 @@ class MassiveCallCommand extends ConsoleCommand
     /** Seconds after which a pass leaves no room before the next minute starts. */
     const SLOW_PASS_SECONDS = 50;
 
+    /** Totals of the pass, for its summary line. */
+    private $passStats = ['campaigns' => 0, 'calls' => 0, 'noTrunk' => 0];
+
+    /**
+     * Cron starts a pass every minute. When the previous process is still alive the base class
+     * stops this one before run(): the calls of this minute are not sent, so it is written down.
+     */
+    protected function onAlreadyRunning()
+    {
+        Yii::log('MassiveCall: minute skipped, the previous pass is still running.', CLogger::LEVEL_ERROR, 'massivecall');
+        Yii::getLogger()->flush(true);
+    }
+
     public static function isSlowPass($seconds)
     {
         return $seconds >= self::SLOW_PASS_SECONDS;
     }
 
     /**
-     * Seconds from now at which call number $position (0 = first) of a minute at $frequency calls
-     * per minute leaves: the first at +1 s and the rest spread evenly, all inside the minute.
+     * Second, counted from the start of a campaign's batch, at which its call number $position
+     * (0 = first) leaves at $frequency calls per minute: the first at +1 s and the rest spread
+     * evenly over the following minute.
      */
     public static function callDelay($position, $frequency)
     {
@@ -60,18 +74,21 @@ class MassiveCallCommand extends ConsoleCommand
         if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
             echo Yii::t('zii', 'Another campaign dispatch is already in progress. Wait a moment and try again.') . "\n";
             if ($scheduledRun) {
-                // The calls of this minute are not sent: the previous pass is still running.
-                Yii::log('MassiveCall: minute skipped, the previous pass is still running.', CLogger::LEVEL_ERROR, 'massivecall');
+                // The calls of this minute are not sent: another dispatch (a manual one from the panel) holds the lock.
+                Yii::log('MassiveCall: minute skipped, another campaign dispatch is in progress.', CLogger::LEVEL_ERROR, 'massivecall');
             }
             return 1;
         }
 
         try {
-            return $this->dispatchCampaigns($args, $totalQueued, $campaignsDone);
+            return $this->dispatchCampaigns($args);
         } finally {
             $seconds = microtime(true) - $startedAt;
             if ($scheduledRun) {
-                $summary = sprintf('MassiveCall: %d campaign(s), %d call(s) queued in %.1f s', (int) $campaignsDone, (int) $totalQueued, $seconds);
+                $summary = sprintf('MassiveCall: %d campaign(s), %d call(s) queued in %.1f s', $this->passStats['campaigns'], $this->passStats['calls'], $seconds);
+                if ($this->passStats['noTrunk'] > 0) {
+                    $summary .= sprintf(', %d without an active trunk', $this->passStats['noTrunk']);
+                }
                 echo $summary . "\n";
                 if (self::isSlowPass($seconds)) {
                     Yii::log($summary . '. The pass is close to one minute: the next one may be skipped.', CLogger::LEVEL_ERROR, 'massivecall');
@@ -80,10 +97,8 @@ class MassiveCallCommand extends ConsoleCommand
         }
     }
 
-    private function dispatchCampaigns($args, &$totalQueued, &$campaignsDone)
+    private function dispatchCampaigns($args)
     {
-        $totalQueued   = 0;
-        $campaignsDone = 0;
 
         $magnusDir = '/usr/local/src/magnus';
         $soundsDir = '/usr/local/src/magnus/sounds';
@@ -276,7 +291,12 @@ class MassiveCallCommand extends ConsoleCommand
                 ? (CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $campaign->id]) ?: false)
                 : false;
             $optEnforced    = $optConfig && in_array($optConfig->mode, ['ACTIVE', 'ENFORCING'], true);
-            $audioVersionId = class_exists('CampaignAudioService') ? CampaignAudioService::getActiveAudioVersionId((int) $campaign->id) : null;
+            $audioVersionId = null;
+            try {
+                $audioVersionId = class_exists('CampaignAudioService') ? CampaignAudioService::getActiveAudioVersionId((int) $campaign->id) : null;
+            } catch (Exception $e) {
+                // The attempts are recorded without their audio version; the calls still go out.
+            }
             $attemptContext = ['config' => $optConfig, 'campaign' => $campaign];
 
             if (UserCreditManager::checkGlobalCredit($id_user) === false) {
@@ -338,6 +358,8 @@ class MassiveCallCommand extends ConsoleCommand
             $criteria->params[':key']  = 1;
             $criteria->params[':key1'] = date('Y-m-d H:i:s');
             $criteria->limit           = $campaign->frequency;
+            // Phonebook by phonebook, the oldest numbers first: the order of the ix_dial index.
+            $criteria->order           = 'id_phonebook ASC, creationdate ASC, id ASC';
             $modelPhoneNumber          = PhoneNumber::model()->findAll($criteria);
 
             if ($this->debug >= 1) {
@@ -366,8 +388,10 @@ class MassiveCallCommand extends ConsoleCommand
                 continue;
             }
 
-            $callsQueued = 0;
-            $ids         = [];
+            $callsQueued    = 0;
+            $noTrunk        = 0;
+            $ids            = [];
+            $batchStartedAt = time();
 
             foreach ($modelPhoneNumber as $phone) {
                 $ids[] = $phone->id;
@@ -437,14 +461,18 @@ class MassiveCallCommand extends ConsoleCommand
 
                 $searchTariff = $searchTariff[1];
 
-                if ($searchTariff[0]['trunk_group_type'] == 1) {
-                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = " . $searchTariff[0]['id_trunk_group'] . " ORDER BY id ASC";
-                } else if ($searchTariff[0]['trunk_group_type'] == 2) {
-                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = " . $searchTariff[0]['id_trunk_group'] . " ORDER BY RAND() ";
+                $routeParams = [':g' => (int) $searchTariff[0]['id_trunk_group']];
+                if ($searchTariff[0]['trunk_group_type'] == 2) {
+                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = :g ORDER BY RAND()";
                 } else if ($searchTariff[0]['trunk_group_type'] == 3) {
-                    $sql = "SELECT *, (SELECT buyrate FROM pkg_rate_provider WHERE id_provider = tr.id_provider AND id_prefix = " . $searchTariff[0]['id_prefix'] . " LIMIT 1) AS buyrate  FROM pkg_trunk_group_trunk t  JOIN pkg_trunk tr ON t.id_trunk = tr.id WHERE id_trunk_group = " . $searchTariff[0]['id_trunk_group'] . " ORDER BY buyrate IS NULL , buyrate ";
+                    $sql = "SELECT *, (SELECT buyrate FROM pkg_rate_provider WHERE id_provider = tr.id_provider AND id_prefix = :p LIMIT 1) AS buyrate  FROM pkg_trunk_group_trunk t  JOIN pkg_trunk tr ON t.id_trunk = tr.id WHERE id_trunk_group = :g ORDER BY buyrate IS NULL , buyrate ";
+                    $routeParams[':p'] = (int) $searchTariff[0]['id_prefix'];
+                } else {
+                    // Type 1 (in order), and any type the dialer has no rule of its own for, such as "Weight".
+                    // Without this the query of the previous number was run again for this one.
+                    $sql = "SELECT * FROM pkg_trunk_group_trunk WHERE id_trunk_group = :g ORDER BY id ASC";
                 }
-                $modelTrunkGroupTrunk = TrunkGroupTrunk::model()->findAllBySql($sql);
+                $modelTrunkGroupTrunk = TrunkGroupTrunk::model()->findAllBySql($sql, $routeParams);
 
                 // Each number uses the trunk of its own route. Without this the values of the
                 // previous number stayed in place and the call left through that trunk.
@@ -468,6 +496,7 @@ class MassiveCallCommand extends ConsoleCommand
                 }
 
                 if ($idTrunk < 1) {
+                    $noTrunk++;
                     if ($this->debug >= 1) {
                         echo "NO ACTIVE TRUNK TO CALL " . $destination . "\n\n";
                     }
@@ -567,7 +596,8 @@ class MassiveCallCommand extends ConsoleCommand
                 $reportValues .= '(' . $campaign->id . ', ' . $phone->id . ', ' . $id_user . ', ' . $idTrunk . ' , ' . time() . '),';
 
                 // Calls are spread over the minute by the calls really queued, so a skipped number leaves no gap.
-                $sleepNext = self::callDelay($callsQueued, $campaign->frequency);
+                // The slot is counted from the start of the batch: time spent preparing it is not added on top.
+                $sleepNext = max(0, self::callDelay($callsQueued, $campaign->frequency) - (time() - $batchStartedAt));
 
                 try {
                     AsteriskAccess::generateCallFile($call, $sleepNext);
@@ -586,8 +616,13 @@ class MassiveCallCommand extends ConsoleCommand
                 }
                 $ids[] = $phone->id;
             }
-            $totalQueued += $callsQueued;
-            $campaignsDone++;
+            $this->passStats['calls'] += $callsQueued;
+            $this->passStats['campaigns']++;
+            if ($noTrunk > 0) {
+                $this->passStats['noTrunk'] += $noTrunk;
+                // These numbers are spent like dialed ones (pending, one try counted) without any call.
+                Yii::log('MassiveCall: campaign ' . (int) $campaign->id . ': ' . $noTrunk . ' number(s) had no active trunk on their route and were not called.', CLogger::LEVEL_ERROR, 'massivecall');
+            }
             if (strlen($reportValues)) {
                 CampaignReport::insertReport(substr($reportValues, 0, -1));
             }

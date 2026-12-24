@@ -51,6 +51,7 @@ class ConsoleCommand extends CConsoleCommand
         } else {
             if (Process::isActive()) {
                 $this->debug >= 1 ? MagnusLog::writeLog(LOGFILE, ' line:' . __LINE__ . " PROCESS IS ACTIVE ") : null;
+                $this->onAlreadyRunning();
                 die();
             } else {
                 Process::activate();
@@ -60,5 +61,10 @@ class ConsoleCommand extends CConsoleCommand
         $this->debug >= 1 ? MagnusLog::writeLog(LOGFILE, ' line:' . __LINE__ . " START " . strtoupper($this->getName()) . " COMMAND ") : null;
 
         parent::init();
+    }
+
+    /** Called when this run stops because the previous process of the same command is still alive. */
+    protected function onAlreadyRunning()
+    {
     }
 }

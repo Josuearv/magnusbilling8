@@ -829,7 +829,8 @@ addNumber(7102, 22, '523007710002', 1, 0);
 runCommand('MassiveCall');
 check('a number whose route has no active trunk does not leave through the trunk of the previous number', channelsQueued() === ['PJSIP/99573007710001@trunk5'], implode(',', channelsQueued()));
 
-// A number made active again by hand keeps its count of tries: it gets its second try on its own route.
+// A number can be active with one try already counted (a failed WhatsApp send leaves it so).
+// It gets its second try on its own route instead of on whatever trunk the previous number used.
 resetData();
 addRouting('99');
 clearSpool();
@@ -841,6 +842,131 @@ addNumber(7104, 22, '573007710004', 1, 2);
 runCommand('MassiveCall');
 check('a number on its second try is dialed through its own trunk', channelsQueued() === ['PJSIP/99573007710003@trunk5'], implode(',', channelsQueued()));
 check('a number already tried twice is switched off, as before', numberStatus(7104) === 0, (string) numberStatus(7104));
+
+// A trunk group of a type the dialer has no rule for ("Weight") uses its trunks in order,
+// whether its number is the first of the pass or comes after a number of another route.
+function weightedRoute($trunkStatus)
+{
+    run("INSERT INTO pkg_prefix (id, prefix, destination) VALUES (6, '52', 'Mexico')");
+    run("INSERT INTO pkg_trunk (id, id_provider, trunkcode, trunkprefix, removeprefix, host, fromdomain, providertech, providerip, user, secret, allow, link_sms, sms_res, language, status)
+         VALUES (6, 5, 'trunk6', '88', '', 'h', '', 'PJSIP', 'h', '', '', 'g729', '', '', '', :s)", [':s' => $trunkStatus]);
+    run("INSERT INTO pkg_trunk_group (id, name, type) VALUES (6, 'group6', 4)");
+    run("INSERT INTO pkg_trunk_group_trunk (id_trunk_group, id_trunk) VALUES (6, 6)");
+    run("INSERT INTO pkg_rate (id_plan, id_trunk_group, id_prefix, status) VALUES (5, 6, 6, 1)");
+}
+
+function trunkIdsQueued()
+{
+    $ids = [];
+    foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+        if (preg_match('/^Set:TRUNK_ID=(\d+)$/m', file_get_contents($file), $m)) {
+            $ids[] = (int) $m[1];
+        }
+    }
+    sort($ids);
+    return $ids;
+}
+
+foreach (['first' => [7105 => '523007710005', 7106 => '573007710006'], 'second' => [7105 => '573007710005', 7106 => '523007710006']] as $position => $numbers) {
+    resetData();
+    addRouting('99');
+    weightedRoute(1);
+    clearSpool();
+    addPhonebook(22, 1);
+    addCampaign(91, 1, [22], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+    addAudio(91);
+    foreach ($numbers as $id => $number) {
+        addNumber($id, 22, $number, 1, 0);
+    }
+    list($code, $output) = runCommand('MassiveCall');
+    $expected            = ['PJSIP/8852300771000' . ($position === 'first' ? '5' : '6') . '@trunk6', 'PJSIP/9957300771000' . ($position === 'first' ? '6' : '5') . '@trunk5'];
+    check(
+        "a number of a weighted trunk group dialed $position leaves through its own trunk",
+        channelsQueued() === $expected && trunkIdsQueued() === [5, 6],
+        implode(',', channelsQueued()) . ' trunks=' . implode(',', trunkIdsQueued()) . ' output=[' . substr($output, 0, 160) . ']'
+    );
+}
+
+// A group that picks the cheapest trunk (type 3) still dials.
+resetData();
+addRouting('99');
+run('UPDATE pkg_trunk_group SET type = 3');
+clearSpool();
+addPhonebook(22, 1);
+addCampaign(91, 1, [22], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(91);
+addNumber(7109, 22, '573007710009', 1, 0);
+list($code, $output) = runCommand('MassiveCall');
+check('a number of a lowest-cost trunk group is dialed', channelsQueued() === ['PJSIP/99573007710009@trunk5'], implode(',', channelsQueued()) . " output=[$output]");
+
+// Numbers that cannot leave because their route has no active trunk are reported, not lost in silence.
+resetData();
+addRouting('99');
+run('UPDATE pkg_trunk SET status = 0');
+clearSpool();
+addPhonebook(22, 1);
+addCampaign(91, 1, [22], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(91);
+addNumber(7107, 22, '573007710007', 1, 0);
+addNumber(7108, 22, '573007710008', 1, 0);
+$cronLog = Yii::app()->getRuntimePath() . '/cron.log';
+$logSize = file_exists($cronLog) ? filesize($cronLog) : 0;
+list($code, $output) = runCommand('MassiveCall');
+clearstatcache();
+$newLog = file_exists($cronLog) ? (string) file_get_contents($cronLog, false, null, $logSize) : '';
+check('numbers left without an active trunk are counted in the pass summary and in the log', strpos($output, '2 without an active trunk') !== false && strpos($newLog, '2 number(s) had no active trunk') !== false, "output=[$output] log=[" . substr($newLog, 0, 200) . ']');
+
+// ---------------------------------------------------------------------------
+// MassiveCall: the order in which numbers are picked
+// ---------------------------------------------------------------------------
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(31, 1);
+addPhonebook(32, 1);
+addCampaign(93, 1, [31, 32], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 3]));
+addAudio(93);
+addNumber(9001, 32, '573009900001', 1, 0);
+addNumber(9002, 31, '573009900002', 1, 0);
+addNumber(9003, 31, '573009900003', 1, 0);
+addNumber(9004, 31, '573009900004', 1, 0);
+addNumber(9005, 31, '573009900005', 1, 0);
+run('UPDATE pkg_phonenumber SET creationdate = NOW() - INTERVAL 3 DAY WHERE id = 9004');
+runCommand('MassiveCall');
+$picked = array_map('intval', db()->createCommand('SELECT id FROM pkg_phonenumber WHERE status = 2 ORDER BY id')->queryColumn());
+check('numbers are picked phonebook by phonebook, the oldest first, then by id', $picked === [9002, 9003, 9004], implode(',', $picked));
+
+// Two DYNAMIC campaigns of different owners in the same pass: each one rotates among its own Caller IDs.
+resetData();
+run('DELETE FROM pkg_callerid');
+addRouting('99');
+clearSpool();
+addUser(2, 'otherClient');
+run('UPDATE pkg_user SET id_plan = 5, credit = 100 WHERE id = 2');
+foreach ([1 => ['5711110001', '5711110002'], 2 => ['5722220001', '5722220002']] as $owner => $cids) {
+    foreach ($cids as $cid) {
+        run("INSERT INTO pkg_callerid (cid, id_user, activated) VALUES (:cid, :u, 1)", [':cid' => $cid, ':u' => $owner]);
+    }
+    addPhonebook(40 + $owner, $owner);
+    addCampaign(94 + $owner, $owner, [40 + $owner], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60, 'callerid' => 'DYNAMIC']));
+    addAudio(94 + $owner);
+    for ($i = 1; $i <= 8; $i++) {
+        addNumber(9100 + $owner * 10 + $i, 40 + $owner, '57300910' . $owner . '00' . $i, 1, 0);
+    }
+}
+runCommand('MassiveCall');
+$mixed = [];
+$seen  = 0;
+foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+    $text = file_get_contents($file);
+    if (preg_match('/^Callerid: (.*)$/m', $text, $cid) && preg_match('/^Set:IDUSER=(\d+)$/m', $text, $owner)) {
+        $seen++;
+        if (strpos(trim($cid[1]), $owner[1] === '1' ? '57111' : '57222') !== 0) {
+            $mixed[] = $owner[1] . ':' . trim($cid[1]);
+        }
+    }
+}
+check('two DYNAMIC campaigns in one pass never use the Caller IDs of the other owner', $seen === 16 && $mixed === [], "calls=$seen mixed=" . implode(',', $mixed));
 
 // ---------------------------------------------------------------------------
 // MassiveCall: database work per dialed number
@@ -901,6 +1027,16 @@ fclose($heldLock);
 clearstatcache();
 $newLog = file_exists($cronLog) ? (string) file_get_contents($cronLog, false, null, $logSize) : '';
 check('a scheduled pass that finds the previous one still running is logged', $code === 1 && stripos($newLog, 'MassiveCall') !== false && stripos($newLog, 'skipped') !== false, "exit=$code log=[" . substr($newLog, 0, 200) . ']');
+// The usual overlap: cron starts a pass while the previous one is alive. The process guard stops it first.
+$logSize = file_exists($cronLog) ? filesize($cronLog) : 0;
+@mkdir('/var/run/magnus', 0777, true);
+file_put_contents('/var/run/magnus/massivecallPid.php', "<" . "?php\n\$pid = " . getmypid() . ";\n?" . ">");
+file_put_contents('/var/run/magnus/MassiveCallPid.php', "<" . "?php\n\$pid = " . getmypid() . ";\n?" . ">");
+exec('php cron.php MassiveCall 2>&1', $overlapOutput, $overlapCode);
+array_map('unlink', glob('/var/run/magnus/*Pid.php') ?: []);
+clearstatcache();
+$newLog = file_exists($cronLog) ? (string) file_get_contents($cronLog, false, null, $logSize) : '';
+check('a pass stopped because the previous process is still alive is logged too', stripos($newLog, 'MassiveCall') !== false && stripos($newLog, 'skipped') !== false, 'log=[' . substr($newLog, 0, 200) . ']');
 Yii::import('application.commands.MassiveCallCommand');
 check('a pass that leaves no room before the next minute is reported as slow', MassiveCallCommand::isSlowPass(56.0) === true && MassiveCallCommand::isSlowPass(12.5) === false);
 
