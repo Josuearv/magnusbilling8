@@ -37,7 +37,7 @@ class PhoneBooksReprocessCommand extends ConsoleCommand
             }
             $ids_phone_books = substr($ids_phone_books, 0, -1);
 
-            $sql              = "SELECT * FROM `pkg_phonenumber` WHERE status = 1 AND id_phonebook IN ($ids_phone_books)";
+            $sql              = "SELECT id FROM `pkg_phonenumber` WHERE status = 1 AND id_phonebook IN ($ids_phone_books) LIMIT 1";
             $modelPhoneNumber = PhoneNumber::model()->findBySql($sql);
             if (isset($modelPhoneNumber->id)) {
                 continue;
@@ -58,13 +58,14 @@ class PhoneBooksReprocessCommand extends ConsoleCommand
                                          WHERE id_campaign = " . (int) $campaign->id . " 
                                            AND policy_status != 'ELIGIBLE' 
                                            AND (suspension_expires_at IS NULL OR suspension_expires_at > NOW())";
-                    $criteria->addCondition("t.id NOT IN ($excludedSubquery)");
+                    // updateAll() builds an UPDATE without the "t" alias, so columns go unqualified.
+                    $criteria->addCondition("id NOT IN ($excludedSubquery)");
 
                     $canonicalOwnerDailyExhausted = "SELECT canonical_number FROM pkg_campaign_optimizer_daily 
                                                      WHERE id_user_owner = " . (int) $campaign->id_user . " 
                                                        AND local_date = CURDATE() 
                                                        AND (reserved_count + initiated_count) >= " . (int) $optConfig->max_daily_attempts;
-                    $criteria->addCondition("t.number NOT IN ($canonicalOwnerDailyExhausted)");
+                    $criteria->addCondition("number NOT IN ($canonicalOwnerDailyExhausted)");
                 }
             }
 
