@@ -480,6 +480,17 @@ class UpdateMysqlCommand extends CConsoleCommand
             $this->update($version);
         }
 
+        //2026-12-24 MassiveCall: índice para elegir los números a marcar (agenda, estado, fecha)
+        if ($version == '8.0.0.17') {
+            $this->logMessage('Applying database migration 8.0.0.17 -> 8.0.0.18 (dial index on pkg_phonenumber; it can take a few minutes on large lists).');
+            if (! $this->indexExists('pkg_phonenumber', 'ix_dial')) {
+                $this->executeDB('ALTER TABLE `pkg_phonenumber` ADD KEY `ix_dial` (`id_phonebook`, `status`, `creationdate`)');
+            }
+
+            $version = '8.0.0.18';
+            $this->update($version);
+        }
+
     }
 
     /**

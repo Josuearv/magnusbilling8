@@ -1994,6 +1994,7 @@ CREATE TABLE `pkg_phonenumber` (
   PRIMARY KEY (`id`),
   KEY `fk_pkg_phonebook_pkg_phonenumber` (`id_phonebook`),
   KEY `number` (`number`),
+  KEY `ix_dial` (`id_phonebook`,`status`,`creationdate`),
   CONSTRAINT `fk_pkg_phonebook_pkg_phonenumber` FOREIGN KEY (`id_phonebook`) REFERENCES `pkg_phonebook` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;
 /*!40101 SET character_set_client = @saved_cs_client */;
