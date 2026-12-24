@@ -785,6 +785,8 @@ return array(
     'Record to be listed there. Technical information => ' => 'Información técnica => O registro está listado',
     'Records updated with success.' => 'Registros actualizados con éxito. ',
     'Please apply a filter before reprocessing.' => 'Aplique un filtro antes de reprocesar.',
+    'Number {num} was not found in the phonebooks of this campaign.' => 'El número {num} no está en las agendas de esta campaña.',
+    'Campaign is required' => 'Falta la campaña.',
     'Red' => 'Rojo',
     'Redirected to new destination' => 'Redirigido a un nuevo destino',
     'Refill' => 'Recarga',

@@ -447,5 +447,101 @@ check(
     implode(',', $dialed)
 );
 
+// ---------------------------------------------------------------------------
+// Findings of the independent review
+// ---------------------------------------------------------------------------
+
+// A real LOAD DATA with quoted fields, a delimiter inside quotes and an unknown header with a space.
+resetData();
+addPhonebook(15, 1);
+$csvFile = sys_get_temp_dir() . '/mbilling_test_import_' . getmypid() . '.csv';
+file_put_contents(
+    $csvFile,
+    "number;name;city;Extra Info\n"
+    . "\"573007770001\";\"Perez; Juan\";\"Bogota\";\"x\"\n"
+    . "573007770002;Ana \"\"la jefa\"\";Cali;y\n"
+);
+chmod($csvFile, 0644);
+$interpreter = new CSVInterpreter($csvFile, ';');
+$recorder    = new CSVActiveRecorder($interpreter->toArray(), new PhoneNumber, [['key' => 'id_phonebook', 'value' => 15]]);
+$recorder->save();
+@unlink($csvFile);
+$imported = db()->createCommand('SELECT number, name, city FROM pkg_phonenumber WHERE id_phonebook = 15 ORDER BY id')->queryAll();
+check(
+    'a CSV with quoted fields imports the values without the quotes',
+    count($imported) === 2
+        && $imported[0] === ['number' => '573007770001', 'name' => 'Perez; Juan', 'city' => 'Bogota']
+        && $imported[1]['number'] === '573007770002' && $imported[1]['city'] === 'Cali',
+    json_encode($imported) . ' ' . implode('|', $recorder->getErrors())
+);
+
+check('a filter with no field is not accepted as a reprocess filter', PhoneNumberController::reprocessScope([new stdClass]) === null);
+
+// Restrict when the campaign uses a phonebook that belongs to another user.
+resetData();
+LoadConfig::getConfig();
+addUser(2, 'clientA');
+addPhonebook(31, 1); // owned by the admin, assigned to the client's campaign
+addCampaign(63, 2, [31]);
+addOptimizerConfig(63, 'OBSERVATION');
+addNumber(501, 31, '573008880001', 1);
+run("INSERT INTO pkg_restrict_phone (number, id_user, direction) VALUES ('573008880001', 2, 1)"); // the client's own rule for the same number, another direction
+CampaignRestrictionService::restrictContact(63, '573008880001', 'tester');
+check('restrict blocks the number in a phonebook assigned to the campaign but owned by another user', numberStatus(501) === 4, (string) numberStatus(501));
+run("UPDATE pkg_campaign_optimizer_state SET policy_status = 'ELIGIBLE' WHERE id_campaign = 63");
+$copy = CampaignRestrictionService::checkEligibility(63, 501, 2, '573008880001');
+check('restrict still applies when the client already had the number with another direction', $copy['eligible'] === false && $copy['reason'] === 'GLOBAL_RESTRICT_PHONE', json_encode($copy));
+
+// Reactivate reports how many contacts of the campaign carry the number.
+CampaignRestrictionService::reactivateContact(63, '573008880001', 'tester');
+check('reactivate counts a contact that was already active', CampaignRestrictionService::reactivateContact(63, '573008880001', 'tester') === 1);
+check('reactivate reports that no contact of the campaign has the number', CampaignRestrictionService::reactivateContact(63, '99573008880001', 'tester') === 0);
+
+// A restriction saved before the fix, with the trunk prefix, keeps blocking the contact.
+resetData();
+addRouting('99');
+clearSpool();
+addPhonebook(16, 1);
+addCampaign(64, 1, [16], array_merge($wide, allDays(), ['daily_start_time' => '00:00:00', 'daily_stop_time' => '23:59:59', 'frequency' => 60]));
+addAudio(64);
+addOptimizerConfig(64, 'ACTIVE');
+addNumber(601, 16, '573006660001', 1, 0);
+addNumber(602, 16, '573006660002', 1, 0);
+run("INSERT INTO pkg_restrict_phone (number, id_user, direction) VALUES ('99573006660001', 1, 3)");
+runCommand('MassiveCall');
+$channels = [];
+foreach (glob('/var/spool/asterisk/outgoing/*.call') ?: [] as $file) {
+    if (preg_match('/^Channel: (.*)$/m', file_get_contents($file), $m)) {
+        $channels[] = trim($m[1]);
+    }
+}
+check('a restriction stored with the trunk prefix still stops the call', $channels === ['PJSIP/99573006660002@trunk5'], implode(',', $channels));
+
+// Results are matched only against calls of the campaign owner.
+function dispatchedAttempt($idOwner)
+{
+    resetData();
+    run('DELETE FROM pkg_cdr');
+    addUser(2, 'clientA');
+    addUser(3, 'clientB');
+    addPhonebook(21, 2);
+    addCampaign(65, 2, [21]);
+    addNumber(701, 21, '573004440001', 2);
+    run(
+        "INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at, dispatched_at)
+         VALUES (UUID(), 65, 701, 2, '573004440001', '573004440001', 'DISPATCHED', NOW() - INTERVAL 30 SECOND, NOW() - INTERVAL 30 SECOND)"
+    );
+    run(
+        "INSERT INTO pkg_cdr (id_user, uniqueid, calledstation, src, starttime, sessiontime, real_sessiontime) VALUES (:u, '1700000000.1', '573004440001', 'x', NOW() - INTERVAL 20 SECOND, 30, 30)",
+        [':u' => $idOwner]
+    );
+    CampaignResultAdapter::reconcileDispatchedAttempts();
+    return (string) scalar('SELECT status FROM pkg_campaign_optimizer_attempt WHERE id_campaign = 65');
+}
+$status = dispatchedAttempt(3);
+check('a call of another client to the same number does not mark the attempt as answered', $status === 'DISPATCHED', $status);
+$status = dispatchedAttempt(2);
+check('the owner\'s own answered call marks the attempt as answered', $status === 'ANSWERED', $status);
+
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);

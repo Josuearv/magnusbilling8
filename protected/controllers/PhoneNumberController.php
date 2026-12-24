@@ -219,14 +219,16 @@ class PhoneNumberController extends Controller
             return null;
         }
 
+        $hasField = false;
         foreach ($decodedFilter as $f) {
-            $field = is_object($f) && isset($f->field) ? (string) $f->field : '';
+            $field = is_object($f) && isset($f->field) ? trim((string) $f->field) : '';
             if ($field === 'status' || $field === 't.status') {
                 return 't.status != 4';
             }
+            $hasField = $hasField || $field !== '';
         }
 
-        return 't.status = 2';
+        return $hasField ? 't.status = 2' : null;
     }
 
     public function actionReprocesar()

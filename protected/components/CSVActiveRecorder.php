@@ -65,7 +65,7 @@ class CSVActiveRecorder
         $sql = "LOAD DATA LOCAL INFILE '" . $this->data['filename'] . "'" .
             " INTO TABLE " . $tableName .
             " CHARACTER SET UTF8 " .
-            " FIELDS TERMINATED BY '" . $delimiter . "'" .
+            " FIELDS TERMINATED BY '" . $delimiter . "' OPTIONALLY ENCLOSED BY '\"'" .
             " LINES TERMINATED BY '" . $lineEnding . "'" .
             " IGNORE 1 LINES";
 

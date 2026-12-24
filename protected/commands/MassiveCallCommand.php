@@ -456,7 +456,8 @@ class MassiveCallCommand extends ConsoleCommand
                             (int) $id_user,
                             (string) $extension, // número marcado, sin el prefijo de la troncal
                             (int) $idTrunk,
-                            $audioVersionId
+                            $audioVersionId,
+                            (string) $destination // con prefijo de troncal: solo para restricciones guardadas así
                         );
                         if ($attempt) {
                             $attemptId = (int) $attempt->id;

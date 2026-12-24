@@ -106,10 +106,13 @@ class CampaignResultAdapter
                 // 2. Verificar pkg_cdr (llamada contestada registrada en CDR)
                 $cdrSql = "SELECT id, uniqueid, id_trunk, terminatecauseid
                            FROM pkg_cdr
-                           WHERE (calledstation = :dest OR calledstation = :canonical)
+                           WHERE id_user = :owner
+                             AND (calledstation = :dest OR calledstation = :canonical)
                              AND starttime >= :minDate AND starttime <= :maxDate
                            ORDER BY id DESC LIMIT 1";
                 $cdrCmd = Yii::app()->db->createCommand($cdrSql);
+                // El mismo número puede estar siendo llamado por otro cliente en esos minutos.
+                $cdrCmd->bindValue(':owner', (int) $attempt['id_user_owner'], PDO::PARAM_INT);
                 $cdrCmd->bindValue(':dest', $destination, PDO::PARAM_STR);
                 $cdrCmd->bindValue(':canonical', $canonical, PDO::PARAM_STR);
                 $cdrCmd->bindValue(':minDate', date('Y-m-d H:i:s', $dispatchedTime - 10), PDO::PARAM_STR);
@@ -133,10 +136,12 @@ class CampaignResultAdapter
                 // 3. Verificar pkg_cdr_failed (llamada fallida pre-AGI o rechazada)
                 $failedSql = "SELECT id, uniqueid, id_trunk, id_server, terminatecauseid, hangupcause
                               FROM pkg_cdr_failed
-                              WHERE (calledstation = :dest OR calledstation = :canonical)
+                              WHERE id_user = :owner
+                                AND (calledstation = :dest OR calledstation = :canonical)
                                 AND starttime >= :minDate AND starttime <= :maxDate
                               ORDER BY id DESC LIMIT 1";
                 $failedCmd = Yii::app()->db->createCommand($failedSql);
+                $failedCmd->bindValue(':owner', (int) $attempt['id_user_owner'], PDO::PARAM_INT);
                 $failedCmd->bindValue(':dest', $destination, PDO::PARAM_STR);
                 $failedCmd->bindValue(':canonical', $canonical, PDO::PARAM_STR);
                 $failedCmd->bindValue(':minDate', date('Y-m-d H:i:s', $dispatchedTime - 10), PDO::PARAM_STR);

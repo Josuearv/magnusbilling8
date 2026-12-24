@@ -226,11 +226,14 @@ class CampaignfailedanalyticsController extends Controller
 
         try {
             // Solo la campaña de la fila seleccionada: el mismo número puede existir en agendas de otros clientes.
-            CampaignRestrictionService::reactivateContact(
+            $contacts = CampaignRestrictionService::reactivateContact(
                 $idCampaign,
                 $number,
                 Yii::app()->session['username'] ?: 'ADMIN'
             );
+            if ($contacts < 1) {
+                throw new CException(Yii::t('zii', 'Number {num} was not found in the phonebooks of this campaign.', ['{num}' => $number]));
+            }
 
             $msg = Yii::t('zii', 'Number {num} reactivated successfully.', ['{num}' => $number]);
             echo json_encode([

@@ -44,7 +44,7 @@ class CampaignAttemptService
      * @param int|null $audioVersionId
      * @return CampaignOptimizerAttempt|null
      */
-    public static function reserveAttempt($idCampaign, $idPhonenumber, $idUserOwner, $originalNumber, $idTrunk = null, $audioVersionId = null)
+    public static function reserveAttempt($idCampaign, $idPhonenumber, $idUserOwner, $originalNumber, $idTrunk = null, $audioVersionId = null, $legacyNumber = null)
     {
         try {
             $localDate = date('Y-m-d');
@@ -56,7 +56,8 @@ class CampaignAttemptService
                 (int) $idPhonenumber,
                 (int) $idUserOwner,
                 (string) $originalNumber,
-                $localDate
+                $localDate,
+                $legacyNumber
             );
 
             // Si no es elegible y la campaña está en modo ACTIVE o ENFORCING, se rechaza la llamada

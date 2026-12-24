@@ -16,8 +16,11 @@ class CampaignRestrictionService
      * @param string|null $localDate
      * @return array ['eligible' => bool, 'reason' => string|null, 'mode' => string]
      */
-    public static function checkEligibility($idCampaign, $idPhonenumber, $idUserOwner, $destination, $localDate = null)
+    public static function checkEligibility($idCampaign, $idPhonenumber, $idUserOwner, $destination, $localDate = null, $legacyDestination = null)
     {
+        // Antes las restricciones se guardaban con el prefijo de la troncal; se siguen reconociendo.
+        $legacyDestination = ($legacyDestination !== null && (string) $legacyDestination !== '') ? (string) $legacyDestination : (string) $destination;
+
         $localDate = $localDate ?: date('Y-m-d');
         $canonical = CampaignAttemptService::normalizeCanonicalNumber($destination);
 
@@ -84,12 +87,14 @@ class CampaignRestrictionService
         $restrictPhoneSql = "SELECT id FROM pkg_restrict_phone
                              WHERE direction IN (2, 3)
                                AND (id_user = :owner OR id_user = 1)
-                               AND number = SUBSTRING(:dest, 1, LENGTH(number))
+                               AND (number = SUBSTRING(:dest, 1, LENGTH(number))
+                                    OR number = SUBSTRING(:legacy, 1, LENGTH(number)))
                              ORDER BY LENGTH(number) DESC
                              LIMIT 1";
         $restrictedPhoneId = Yii::app()->db->createCommand($restrictPhoneSql)
             ->bindValue(':owner', (int) $idUserOwner, PDO::PARAM_INT)
             ->bindValue(':dest', $destination, PDO::PARAM_STR)
+            ->bindValue(':legacy', $legacyDestination, PDO::PARAM_STR)
             ->queryScalar();
 
         if ($restrictedPhoneId) {
@@ -269,13 +274,23 @@ class CampaignRestrictionService
      * @param int $idCampaign
      * @param string $number
      * @param string $updatedBy
-     * @return int Contactos de la campaña reactivados
+     * @return int Contactos de la campaña que tienen ese número (0 = no se reactivó nada)
      */
     public static function reactivateContact($idCampaign, $number, $updatedBy = 'ADMIN')
     {
         $idCampaign = (int) $idCampaign;
         $canonical  = CampaignAttemptService::normalizeCanonicalNumber($number);
         $db         = Yii::app()->db;
+
+        // execute() solo cuenta filas modificadas; un contacto que ya estaba activo también cuenta.
+        $contacts = (int) $db->createCommand(
+            "SELECT COUNT(*) FROM pkg_phonenumber p
+             INNER JOIN pkg_campaign_phonebook cp ON cp.id_phonebook = p.id_phonebook
+             WHERE cp.id_campaign = :c AND (p.number = :num OR p.number = :canon)"
+        )->bindValues([':c' => $idCampaign, ':num' => (string) $number, ':canon' => $canonical])->queryScalar();
+        if ($contacts < 1) {
+            return 0;
+        }
 
         $transaction = $db->beginTransaction();
         try {
@@ -294,7 +309,7 @@ class CampaignRestrictionService
                     updated_at = CURRENT_TIMESTAMP"
             )->bindValues([':u' => (string) $updatedBy, ':c' => $idCampaign, ':num' => (string) $number, ':canon' => $canonical])->execute();
 
-            $reactivated = $db->createCommand(
+            $db->createCommand(
                 "UPDATE pkg_phonenumber p
                  INNER JOIN pkg_campaign_phonebook cp ON cp.id_phonebook = p.id_phonebook
                  SET p.status = 1, p.try = 0
@@ -307,7 +322,7 @@ class CampaignRestrictionService
             )->bindValues([':c' => $idCampaign, ':canon' => $canonical])->execute();
 
             $transaction->commit();
-            return (int) $reactivated;
+            return $contacts;
         } catch (Exception $e) {
             $transaction->rollback();
             throw $e;
@@ -339,7 +354,7 @@ class CampaignRestrictionService
         $transaction = $db->beginTransaction();
         try {
             $exists = (int) $db->createCommand(
-                'SELECT COUNT(*) FROM pkg_restrict_phone WHERE number = :canon AND id_user = :owner'
+                'SELECT COUNT(*) FROM pkg_restrict_phone WHERE number = :canon AND id_user = :owner AND direction = 3'
             )->bindValues([':canon' => $canonical, ':owner' => $owner])->queryScalar();
 
             if (! $exists) {
@@ -352,8 +367,13 @@ class CampaignRestrictionService
                 "UPDATE pkg_phonenumber p
                  INNER JOIN pkg_phonebook b ON b.id = p.id_phonebook
                  SET p.status = 4
-                 WHERE b.id_user = :owner AND (p.number = :num OR p.number = :canon)"
-            )->bindValues([':owner' => $owner, ':num' => (string) $number, ':canon' => $canonical])->execute();
+                 WHERE (p.number = :num OR p.number = :canon)
+                   AND (b.id_user = :owner
+                        -- agendas de otro usuario que usan las campañas de este cliente
+                        OR b.id IN (SELECT cp.id_phonebook FROM pkg_campaign_phonebook cp
+                                    INNER JOIN pkg_campaign c ON c.id = cp.id_campaign
+                                    WHERE c.id_user = :owner2))"
+            )->bindValues([':owner' => $owner, ':owner2' => $owner, ':num' => (string) $number, ':canon' => $canonical])->execute();
 
             $db->createCommand(
                 "INSERT INTO pkg_campaign_optimizer_state
