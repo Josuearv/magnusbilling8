@@ -34,7 +34,23 @@ class Loadconfig
         return self::syncSystemTimezone(self::$pinnedTimezone ?: self::$configuredTimezone);
     }
 
-    public static function syncSystemTimezone($preferredTz = null)
+    /**
+     * Name of the timezone the system works in when no campaign timezone is pinned.
+     * It does not change PHP or the MariaDB session.
+     */
+    public static function systemTimezone()
+    {
+        $valid = timezone_identifiers_list();
+        foreach (self::timezoneCandidates(self::$configuredTimezone) as $tz) {
+            if ($tz !== '' && in_array($tz, $valid, true)) {
+                return $tz;
+            }
+        }
+
+        return @date_default_timezone_get();
+    }
+
+    private static function timezoneCandidates($preferredTz)
     {
         $candidates = [];
         if (! empty($preferredTz) && is_string($preferredTz)) {
@@ -53,8 +69,13 @@ class Loadconfig
             }
         }
 
+        return $candidates;
+    }
+
+    public static function syncSystemTimezone($preferredTz = null)
+    {
         $validTimezones = timezone_identifiers_list();
-        foreach ($candidates as $tz) {
+        foreach (self::timezoneCandidates($preferredTz) as $tz) {
             if ($tz !== '' && in_array($tz, $validTimezones, true)) {
                 @date_default_timezone_set($tz);
                 try {

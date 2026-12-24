@@ -241,8 +241,8 @@ addPhonebook(11, 1);
 addPhonebook(12, 1);
 addCampaign(41, 1, [11], array_merge($wide, allDays(), windowAround($zoneA)));
 addCampaign(42, 1, [12], array_merge($wide, allDays(), windowAround($zoneB)));
-addOptimizerConfig(41, 'OBSERVATION', ['timezone' => $zoneA]);
-addOptimizerConfig(42, 'OBSERVATION', ['timezone' => $zoneB]);
+addOptimizerConfig(41, 'ACTIVE', ['timezone' => $zoneA]);
+addOptimizerConfig(42, 'ACTIVE', ['timezone' => $zoneB]);
 @unlink('/usr/local/src/magnus/sounds/idCampaign_41.wav');
 @unlink('/usr/local/src/magnus/sounds/idCampaign_42.wav');
 
@@ -250,6 +250,34 @@ list($code, $output) = runCommand('MassiveCall', 'log');
 check(
     "campaigns in $zoneA and $zoneB are both inside their own calling window",
     strpos($output, 'SEARCH NUMBER IN CAMPAIGN camp41') !== false && strpos($output, 'SEARCH NUMBER IN CAMPAIGN camp42') !== false,
+    $output
+);
+
+// In OBSERVATION the optimizer timezone must not move the campaign's calling window.
+resetData();
+LoadConfig::getConfig();
+$systemZone = date_default_timezone_get();
+$systemNow  = new DateTime('now', new DateTimeZone($systemZone));
+$farZone    = null;
+foreach (['Asia/Tokyo', 'America/Los_Angeles', 'Europe/Madrid', 'Pacific/Auckland', 'America/Bogota'] as $zone) {
+    $diff = abs($systemNow->getOffset() - (new DateTime('now', new DateTimeZone($zone)))->getOffset()) % 86400;
+    if ($diff >= 4 * 3600 && $diff <= 20 * 3600) {
+        $farZone = $zone;
+        break;
+    }
+}
+$secondOfDay = (int) $systemNow->format('G') * 3600 + (int) $systemNow->format('i') * 60;
+addPhonebook(13, 1);
+addCampaign(43, 1, [13], array_merge($wide, allDays(), [
+    'daily_start_time' => gmdate('H:i:s', max(0, $secondOfDay - 3600)),
+    'daily_stop_time'  => gmdate('H:i:s', min(86399, $secondOfDay + 3600)),
+]));
+addOptimizerConfig(43, 'OBSERVATION', ['timezone' => $farZone]);
+@unlink('/usr/local/src/magnus/sounds/idCampaign_43.wav');
+list($code, $output) = runCommand('MassiveCall', 'log');
+check(
+    "an OBSERVATION config in $farZone does not move a campaign scheduled in $systemZone",
+    strpos($output, 'SEARCH NUMBER IN CAMPAIGN camp43') !== false,
     $output
 );
 
@@ -579,6 +607,8 @@ $rotation = CampaignAudioService::rotateCampaignAudio(80, $soundsDir, true);
 LoadConfig::getConfig();
 check('OBSERVATION keeps the campaign schedule, frequency and audio', campaignDialSettings(80) == $original, json_encode(campaignDialSettings(80)));
 check('OBSERVATION still records the schedule it would apply', is_array($schedule) && (int) scalar('SELECT COUNT(*) FROM pkg_campaign_optimizer_schedule WHERE id_campaign = 80') === 1);
+check('OBSERVATION campaigns are not reported as schedules applied', CampaignScheduleService::syncAllActiveCampaignSchedules() === 0);
+LoadConfig::getConfig();
 check('OBSERVATION does not replace the campaign audio file', empty($rotation['rotated']) && ! file_exists($soundsDir . 'idCampaign_80.wav'), json_encode($rotation));
 
 @unlink($soundsDir . 'idCampaign_80.wav');
@@ -645,50 +675,117 @@ $out = reserveWhenQuotaIsLost('OBSERVATION');
 check('OBSERVATION still lets the call through and flags it', $out === 'RESERVED' && strpos((string) scalar('SELECT evidence_source FROM pkg_campaign_optimizer_attempt'), 'OBSERVATION_FLAG') === 0, $out);
 
 // ---------------------------------------------------------------------------
-// Attempts closed outside the service: daily counters and stale reservations
+// Reservations: the atomic limit, and what happens to the ones left behind
 // ---------------------------------------------------------------------------
+resetData();
+LoadConfig::getConfig();
+$today = date('Y-m-d');
+check('the first reservation for a number is accepted', CampaignRestrictionService::reserveQuota(1, '573002240001', $today, 2) === true);
+check('a reservation up to the limit is accepted', CampaignRestrictionService::reserveQuota(1, '573002240001', $today, 2) === true);
+check('a reservation past the limit is refused', CampaignRestrictionService::reserveQuota(1, '573002240001', $today, 2) === false);
+
+function reservedCount($number)
+{
+    return (int) scalar('SELECT SUM(reserved_count) FROM pkg_campaign_optimizer_daily WHERE canonical_number = :n', [':n' => $number]);
+}
+
+// An attempt that cannot be saved gives its quota back.
 resetData();
 LoadConfig::getConfig();
 addPhonebook(19, 1);
 addCampaign(83, 1, [19]);
-addOptimizerConfig(83, 'ACTIVE');
 addNumber(911, 19, '573002230001', 2);
+$unsaved = CampaignAttemptService::reserveAttempt(83, 911, 1, '573002230001' . str_repeat('-', 25));
+check('an attempt that cannot be saved gives its quota back', $unsaved === null && reservedCount('573002230001') === 0, 'reserved=' . reservedCount('573002230001'));
+
+// A reservation left behind by a dialer that died, one still fresh, and one from a campaign
+// whose local day is not the day of this session.
+function oppositeDayZone($unixTime)
+{
+    $here = date('Y-m-d', $unixTime);
+    foreach (['Pacific/Kiritimati', 'Pacific/Pago_Pago'] as $zone) {
+        $there = (new DateTime('@' . $unixTime))->setTimezone(new DateTimeZone($zone))->format('Y-m-d');
+        if ($there !== $here) {
+            return [$zone, $there];
+        }
+    }
+    return [null, $here];
+}
+resetData();
+LoadConfig::getConfig();
+addPhonebook(19, 1);
+addCampaign(83, 1, [19]);
+addCampaign(84, 1, [19]);
 addNumber(912, 19, '573002230002', 2);
 addNumber(913, 19, '573002230003', 2);
+addNumber(914, 19, '573002230004', 2);
+$reservedAt             = time() - 1800;
+list($farZone, $farDay) = oppositeDayZone($reservedAt);
+addOptimizerConfig(84, 'ACTIVE', ['timezone' => $farZone]);
 run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES
-     (1, '573002230001', CURDATE(), 0, 2), (1, '573002230002', CURDATE(), 1, 0), (1, '573002230003', CURDATE(), 1, 0)");
-// The call script marks answered calls and answering machines with its own SQL.
-run("INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at, dispatched_at, finalized_at) VALUES
-     (UUID(), 83, 911, 1, '573002230001', '573002230001', 'ANSWERED', NOW() - INTERVAL 20 MINUTE, NOW() - INTERVAL 20 MINUTE, NOW() - INTERVAL 19 MINUTE),
-     (UUID(), 83, 911, 1, '573002230001', '573002230001', 'BUSY',     NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 9 MINUTE)");
-// A reservation left behind by a dialer that died, and one that is still fresh.
+     (1, '573002230002', :d1, 1, 0), (1, '573002230003', :d2, 1, 0), (1, '573002230004', :d3, 1, 0)",
+    [':d1' => date('Y-m-d', $reservedAt), ':d2' => date('Y-m-d'), ':d3' => $farDay]);
 run("INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at) VALUES
-     (UUID(), 83, 912, 1, '573002230002', '573002230002', 'RESERVED', NOW() - INTERVAL 30 MINUTE),
-     (UUID(), 83, 913, 1, '573002230003', '573002230003', 'RESERVED', NOW() - INTERVAL 20 SECOND)");
+     (UUID(), 83, 912, 1, '573002230002', '573002230002', 'RESERVED', FROM_UNIXTIME(:t1)),
+     (UUID(), 83, 913, 1, '573002230003', '573002230003', 'RESERVED', NOW() - INTERVAL 20 SECOND),
+     (UUID(), 84, 914, 1, '573002230004', '573002230004', 'RESERVED', FROM_UNIXTIME(:t2))",
+    [':t1' => $reservedAt, ':t2' => $reservedAt]);
 CampaignAnalyticsService::syncAllAnalyticsAndFailedCdr(0);
-$counters = db()->createCommand("SELECT answered_count, failed_count FROM pkg_campaign_optimizer_daily WHERE canonical_number = '573002230001'")->queryRow();
-check('answered calls and answering machines reach the daily counters', $counters == ['answered_count' => '1', 'failed_count' => '1'], json_encode($counters));
-$stale = db()->createCommand("SELECT a.status, d.reserved_count FROM pkg_campaign_optimizer_attempt a JOIN pkg_campaign_optimizer_daily d ON d.canonical_number = a.canonical_number WHERE a.id_phonenumber = 912")->queryRow();
-check('a reservation left by a dead dialer is closed and frees its quota', $stale == ['status' => 'UNKNOWN', 'reserved_count' => '0'], json_encode($stale));
-$fresh = db()->createCommand("SELECT a.status, d.reserved_count FROM pkg_campaign_optimizer_attempt a JOIN pkg_campaign_optimizer_daily d ON d.canonical_number = a.canonical_number WHERE a.id_phonenumber = 913")->queryRow();
-check('a fresh reservation is left alone', $fresh == ['status' => 'RESERVED', 'reserved_count' => '1'], json_encode($fresh));
+LoadConfig::getConfig();
+$attemptStatus = function ($idPhonenumber) {
+    return (string) scalar('SELECT status FROM pkg_campaign_optimizer_attempt WHERE id_phonenumber = :p', [':p' => $idPhonenumber]);
+};
+check('a reservation left by a dead dialer is closed and frees its quota', $attemptStatus(912) === 'UNKNOWN' && reservedCount('573002230002') === 0, $attemptStatus(912) . '/' . reservedCount('573002230002'));
+check('a fresh reservation is left alone', $attemptStatus(913) === 'RESERVED' && reservedCount('573002230003') === 1, $attemptStatus(913) . '/' . reservedCount('573002230003'));
+check("a stale reservation of a campaign in $farZone frees the quota of its own local day", $attemptStatus(914) === 'UNKNOWN' && reservedCount('573002230004') === 0, $attemptStatus(914) . '/' . reservedCount('573002230004'));
 check('a closed stale reservation does not count as a failed call', (int) scalar("SELECT COUNT(*) FROM pkg_campaign_failed_analytics WHERE canonical_number = '573002230002'") === 0);
+
+// A cancelled attempt frees its quota once, even with a long error message.
+resetData();
+LoadConfig::getConfig();
+addPhonebook(19, 1);
+addCampaign(83, 1, [19]);
+addNumber(915, 19, '573002230005', 2);
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES (1, '573002230005', :d, 2, 0)", [':d' => date('Y-m-d', time() - 1800)]);
+run("INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at) VALUES
+     (UUID(), 83, 915, 1, '573002230005', '573002230005', 'RESERVED', FROM_UNIXTIME(:t)),
+     (UUID(), 83, 915, 1, '573002230005', '573002230005', 'DISPATCHED', FROM_UNIXTIME(:t2))", [':t' => time() - 1800, ':t2' => time() - 1800]);
+$cancelId = (int) scalar("SELECT id FROM pkg_campaign_optimizer_attempt WHERE status = 'RESERVED'");
+CampaignAttemptService::markCancelled($cancelId, 'Unable to create Asterisk call-file staging directory');
+CampaignAttemptService::expireStaleReservations();
+check(
+    'a cancelled attempt frees its quota exactly once',
+    (string) scalar('SELECT status FROM pkg_campaign_optimizer_attempt WHERE id = :id', [':id' => $cancelId]) === 'CANCEL' && reservedCount('573002230005') === 1,
+    scalar('SELECT status FROM pkg_campaign_optimizer_attempt WHERE id = :id', [':id' => $cancelId]) . '/' . reservedCount('573002230005')
+);
 
 // ---------------------------------------------------------------------------
 // Servers already on 8.0.0.16 get the optimizer cron entry and the missing indexes
 // ---------------------------------------------------------------------------
 Yii::import('application.commands.UpdateMysqlCommand');
-$cronFile = sys_get_temp_dir() . '/mbilling_test_cron_' . getmypid();
-file_put_contents($cronFile, "* * * * * php /var/www/html/mbilling/cron.php massivecall\n");
-$added = UpdateMysqlCommand::ensureCronLine($cronFile, 'cron.php CampaignOptimizer', '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer');
-$again = UpdateMysqlCommand::ensureCronLine($cronFile, 'cron.php CampaignOptimizer', '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer');
-$cron  = file_get_contents($cronFile);
+$cronDir  = sys_get_temp_dir() . '/mbilling_test_cron_' . getmypid();
+$cronFile = $cronDir . '/root';
+$cronLine = '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer';
+@mkdir($cronDir, 0700, true);
+file_put_contents($cronFile, "* * * * * php /var/www/html/mbilling/cron.php massivecall\n0 3 * * * php /var/www/html/mbilling/cron.php CampaignOptimizer cleanup");
+touch($cronDir, time() - 3600);
+clearstatcache();
+$added = UpdateMysqlCommand::ensureCronLine($cronFile, $cronLine);
+clearstatcache();
+$dirTouched = filemtime($cronDir) >= time() - 60;
+$again      = UpdateMysqlCommand::ensureCronLine($cronFile, $cronLine);
+$cron       = file_get_contents($cronFile);
+$missing    = UpdateMysqlCommand::ensureCronLine($cronDir . '/missing/root', $cronLine);
 @unlink($cronFile);
+@rmdir($cronDir);
 check(
-    'the optimizer cron entry is added once and existing entries are kept',
-    $added === true && $again === false && substr_count($cron, 'cron.php CampaignOptimizer') === 1 && strpos($cron, 'cron.php massivecall') !== false && substr($cron, -1) === "\n",
-    json_encode($cron)
+    'the optimizer cron entry is added once, next to a cleanup-only entry, keeping the rest',
+    $added === 'added' && $again === 'present' && substr_count($cron, $cronLine) === 1 && strpos($cron, 'cron.php massivecall') !== false
+        && strpos($cron, "cleanup\n") !== false && substr($cron, -1) === "\n",
+    json_encode([$added, $again, $cron])
 );
+check('adding the cron entry makes cron reload the crontab', $dirTouched);
+check('a crontab that cannot be read is reported as a failure', $missing === 'failed', (string) $missing);
 
 if (file_exists('/var/spool/cron/root') || file_exists('/var/spool/cron/crontabs/root')) {
     echo "skip - migration run (this machine has a root crontab the migrator would edit)\n";

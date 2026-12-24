@@ -72,11 +72,12 @@ class MassiveCallCommand extends ConsoleCommand
         }
 
         // Cada campaña se evalúa en la zona horaria de su propia configuración del optimizador.
-        // Las que no tienen configuración usan la zona horaria del sistema.
+        // Las que no tienen configuración, o la tienen en OBSERVATION, usan la zona horaria del
+        // sistema: en OBSERVATION el optimizador no cambia cuándo marca la campaña.
         $campaignTimezones = [];
         if (class_exists('CampaignOptimizerConfig')) {
             foreach (CampaignOptimizerConfig::model()->findAll('activated = 1') as $optTzModel) {
-                if (! empty($optTzModel->timezone)) {
+                if (! empty($optTzModel->timezone) && in_array($optTzModel->mode, ['ACTIVE', 'ENFORCING'], true)) {
                     $campaignTimezones[(int) $optTzModel->id_campaign] = $optTzModel->timezone;
                 }
             }

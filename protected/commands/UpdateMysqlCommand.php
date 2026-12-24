@@ -463,12 +463,15 @@ class UpdateMysqlCommand extends CConsoleCommand
             $this->ensureCampaignOptimizerTables();
 
             if (isset($CRONPATH) && file_exists($CRONPATH)) {
-                $added = self::ensureCronLine(
+                $cronResult = self::ensureCronLine(
                     $CRONPATH,
-                    'cron.php CampaignOptimizer',
                     '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer'
                 );
-                $this->logMessage($added ? 'CampaignOptimizer cron entry added.' : 'CampaignOptimizer cron entry already present.');
+                if ($cronResult === 'failed') {
+                    $this->logMessage('Could not write ' . $CRONPATH . ': add the CampaignOptimizer cron entry manually.', true);
+                } else {
+                    $this->logMessage($cronResult === 'added' ? 'CampaignOptimizer cron entry added.' : 'CampaignOptimizer cron entry already present.');
+                }
             } else {
                 $this->logMessage('Root crontab not found: add the CampaignOptimizer cron entry manually.', true);
             }
@@ -480,26 +483,47 @@ class UpdateMysqlCommand extends CConsoleCommand
     }
 
     /**
-     * Añade una línea al crontab si ninguna línea activa contiene ya $needle.
+     * Añade una línea al crontab si ninguna línea activa ejecuta ya el mismo comando de cron.php
+     * con los mismos argumentos (una línea "cron.php X otra-accion" no cuenta como "cron.php X").
      *
-     * @return bool true si la añadió, false si ya estaba o no se pudo escribir
+     * @return string 'added', 'present' o 'failed' (no se pudo leer o escribir el archivo)
      */
-    public static function ensureCronLine($cronFile, $needle, $cronLine)
+    public static function ensureCronLine($cronFile, $cronLine)
     {
         $cron = @file_get_contents($cronFile);
         if ($cron === false) {
-            return false;
+            return 'failed';
         }
 
+        $wanted = self::cronCommandOf($cronLine);
         foreach (preg_split('/\r?\n/', $cron) as $line) {
             $line = trim($line);
-            if ($line !== '' && $line[0] !== '#' && stripos($line, $needle) !== false) {
-                return false;
+            if ($line !== '' && $line[0] !== '#' && $wanted !== '' && self::cronCommandOf($line) === $wanted) {
+                return 'present';
             }
         }
 
         $prefix = ($cron === '' || substr($cron, -1) === "\n") ? '' : "\n";
-        return file_put_contents($cronFile, $prefix . $cronLine . "\n", FILE_APPEND) !== false;
+        if (@file_put_contents($cronFile, $prefix . $cronLine . "\n", FILE_APPEND) === false) {
+            return 'failed';
+        }
+
+        // El cron de Debian y Ubuntu solo relee los crontabs cuando cambia la fecha de su directorio.
+        @touch(dirname($cronFile));
+
+        return 'added';
+    }
+
+    /**
+     * "cron.php Comando argumentos" de una línea de crontab, sin redirecciones, en minúsculas.
+     */
+    private static function cronCommandOf($line)
+    {
+        if (!preg_match('/cron\.php\s+([^>|&;#]*)/i', $line, $match)) {
+            return '';
+        }
+
+        return strtolower(trim(preg_replace('/\s+/', ' ', $match[1])));
     }
 
     private function tableExists($table)

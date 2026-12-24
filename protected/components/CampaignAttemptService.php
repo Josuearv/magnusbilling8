@@ -46,9 +46,11 @@ class CampaignAttemptService
      */
     public static function reserveAttempt($idCampaign, $idPhonenumber, $idUserOwner, $originalNumber, $idTrunk = null, $audioVersionId = null, $legacyNumber = null)
     {
+        $quotaReserved = false;
+        $localDate     = date('Y-m-d');
+        $canonical     = self::normalizeCanonicalNumber($originalNumber);
+
         try {
-            $localDate = date('Y-m-d');
-            $canonical = self::normalizeCanonicalNumber($originalNumber);
 
             // 1. Evaluar elegibilidad mediante CampaignRestrictionService
             $eligibility = CampaignRestrictionService::checkEligibility(
@@ -103,9 +105,16 @@ class CampaignAttemptService
                 return $attempt;
             }
 
+            // Sin intento guardado nadie liberaría después este cupo.
+            if ($quotaReserved) {
+                CampaignRestrictionService::releaseReservedQuota((int) $idUserOwner, $canonical, $localDate);
+            }
             Yii::log('Failed to save CampaignOptimizerAttempt: ' . json_encode($attempt->getErrors()), CLogger::LEVEL_WARNING);
             return null;
         } catch (Exception $e) {
+            if ($quotaReserved) {
+                CampaignRestrictionService::releaseReservedQuota((int) $idUserOwner, $canonical, $localDate);
+            }
             Yii::log('Exception in reserveAttempt: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
             return null;
         }
@@ -163,27 +172,7 @@ class CampaignAttemptService
     public static function markCancelled($attemptId, $reason = null)
     {
         try {
-            $now = date('Y-m-d H:i:s');
-            $attempt = CampaignOptimizerAttempt::model()->findByPk((int) $attemptId);
-            if ($attempt) {
-                $localDate = date('Y-m-d', strtotime($attempt->reserved_at));
-                CampaignRestrictionService::releaseReservedQuota(
-                    (int) $attempt->id_user_owner,
-                    $attempt->canonical_number,
-                    $localDate
-                );
-            }
-
-            $sql = "UPDATE pkg_campaign_optimizer_attempt
-                    SET status = 'CANCEL',
-                        evidence_source = :reason,
-                        finalized_at = :now
-                    WHERE id = :id";
-            $command = Yii::app()->db->createCommand($sql);
-            $command->bindValue(':id', (int) $attemptId, PDO::PARAM_INT);
-            $command->bindValue(':reason', $reason, $reason !== null ? PDO::PARAM_STR : PDO::PARAM_NULL);
-            $command->bindValue(':now', $now, PDO::PARAM_STR);
-            return $command->execute() > 0;
+            return self::closeReservation((int) $attemptId, 'CANCEL', $reason);
         } catch (Exception $e) {
             Yii::log('Error in markCancelled: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
             return false;
@@ -201,23 +190,14 @@ class CampaignAttemptService
     {
         $closed = 0;
         try {
-            $db   = Yii::app()->db;
-            $rows = $db->createCommand(
-                "SELECT id, id_user_owner, canonical_number, DATE(reserved_at) AS local_date
-                 FROM pkg_campaign_optimizer_attempt
+            $ids = Yii::app()->db->createCommand(
+                "SELECT id FROM pkg_campaign_optimizer_attempt
                  WHERE status = 'RESERVED' AND reserved_at < DATE_SUB(NOW(), INTERVAL :age SECOND)
                  ORDER BY id ASC LIMIT 1000"
-            )->bindValue(':age', max(60, (int) $olderThanSeconds), PDO::PARAM_INT)->queryAll();
+            )->bindValue(':age', max(60, (int) $olderThanSeconds), PDO::PARAM_INT)->queryColumn();
 
-            foreach ($rows as $row) {
-                // El filtro por estado evita cerrar una reserva que justo acaba de despacharse.
-                $updated = $db->createCommand(
-                    "UPDATE pkg_campaign_optimizer_attempt
-                     SET status = 'UNKNOWN', evidence_source = 'STALE_RESERVATION', finalized_at = NOW()
-                     WHERE id = :id AND status = 'RESERVED'"
-                )->bindValue(':id', (int) $row['id'], PDO::PARAM_INT)->execute();
-                if ($updated > 0) {
-                    CampaignRestrictionService::releaseReservedQuota((int) $row['id_user_owner'], $row['canonical_number'], $row['local_date']);
+            foreach ($ids as $id) {
+                if (self::closeReservation((int) $id, 'UNKNOWN', 'STALE_RESERVATION')) {
                     $closed++;
                 }
             }
@@ -225,6 +205,63 @@ class CampaignAttemptService
             Yii::log('Error in expireStaleReservations: ' . $e->getMessage(), CLogger::LEVEL_ERROR);
         }
         return $closed;
+    }
+
+    /**
+     * Cierra un intento que sigue RESERVED y libera su cupo una sola vez: el cupo solo se
+     * libera si esta llamada fue la que cambió el estado.
+     *
+     * @return bool true si el intento estaba RESERVED y quedó cerrado
+     */
+    private static function closeReservation($attemptId, $status, $reason)
+    {
+        $db  = Yii::app()->db;
+        $row = $db->createCommand(
+            "SELECT a.id_user_owner, a.canonical_number, UNIX_TIMESTAMP(a.reserved_at) AS reserved_unix, c.mode, c.timezone
+             FROM pkg_campaign_optimizer_attempt a
+             LEFT JOIN pkg_campaign_optimizer_config c ON c.id_campaign = a.id_campaign AND c.activated = 1
+             WHERE a.id = :id"
+        )->bindValue(':id', (int) $attemptId, PDO::PARAM_INT)->queryRow();
+        if (!$row) {
+            return false;
+        }
+
+        $reason  = $reason !== null ? mb_substr((string) $reason, 0, 50) : null;
+        $updated = $db->createCommand(
+            "UPDATE pkg_campaign_optimizer_attempt
+             SET status = :status, evidence_source = :reason, finalized_at = NOW()
+             WHERE id = :id AND status = 'RESERVED'"
+        )
+            ->bindValue(':status', $status, PDO::PARAM_STR)
+            ->bindValue(':reason', $reason, $reason !== null ? PDO::PARAM_STR : PDO::PARAM_NULL)
+            ->bindValue(':id', (int) $attemptId, PDO::PARAM_INT)
+            ->execute();
+        if ($updated < 1) {
+            return false;
+        }
+
+        CampaignRestrictionService::releaseReservedQuota(
+            (int) $row['id_user_owner'],
+            $row['canonical_number'],
+            self::reservationLocalDate((int) $row['reserved_unix'], $row['mode'], $row['timezone'])
+        );
+        return true;
+    }
+
+    /**
+     * Día local en el que se contó el cupo de una reserva: el de la zona horaria de la campaña
+     * cuando su optimizador está en ACTIVE (así lo fija MassiveCall), y el del sistema en otro caso.
+     * No depende de la zona horaria de la sesión que cierra la reserva.
+     */
+    private static function reservationLocalDate($reservedUnix, $mode, $timezone)
+    {
+        $zone     = LoadConfig::systemTimezone();
+        $timezone = is_string($timezone) ? trim($timezone) : '';
+        if (in_array($mode, ['ACTIVE', 'ENFORCING'], true) && $timezone !== '' && in_array($timezone, timezone_identifiers_list(), true)) {
+            $zone = $timezone;
+        }
+
+        return (new DateTime('@' . (int) $reservedUnix))->setTimezone(new DateTimeZone($zone))->format('Y-m-d');
     }
 
     /**

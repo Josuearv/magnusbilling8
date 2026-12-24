@@ -159,7 +159,8 @@ class CampaignScheduleService
             $configs = CampaignOptimizerConfig::model()->findAll('activated = 1');
             foreach ($configs as $config) {
                 $result = self::calculateScheduleForDay($config->id_campaign, $date);
-                if ($result) {
+                // En OBSERVATION el horario se calcula y se registra, pero no se aplica a la campaña.
+                if ($result && !empty($result['applied'])) {
                     $updated[] = $result;
                 }
             }
