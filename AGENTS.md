@@ -441,12 +441,13 @@ Al depurar incidencias reportadas en la consola de JavaScript (`F12` > Console),
 
 ## 6.1 Pruebas de regresión del backend
 
-Hay dos scripts PHP sin dependencias externas. Ejecutarlos antes de comitear cambios en importación CSV, marcación masiva o Campaign Optimizer:
+Hay tres scripts PHP sin dependencias externas. Ejecutarlos antes de comitear cambios en importación CSV, marcación masiva o Campaign Optimizer:
 
 | Script | Qué cubre | Requisitos |
 | :--- | :--- | :--- |
 | `php script/test-csv-import-sql.php` | Que ni las cabeceras ni el delimitador del CSV lleguen al `LOAD DATA`. | Solo PHP (usa una BD simulada). |
 | `php script/test-optimizer-db.php` | Auto-reproceso, alcance del reproceso manual, zona horaria por campaña, cupo con prefijo de troncal, hora real de despacho, `Reactivar`/`Restringir`, rotación de Caller ID, `LOAD DATA` real con campos entrecomillados y atribución de resultados al dueño de la campaña. También: modo OBSERVATION sin cambios en la campaña (horario, frecuencia, audio y zona horaria), cupo diario y su reserva, reservas abandonadas o canceladas, la línea de cron del optimizador y la migración 8.0.0.17 (esta última se omite si la máquina tiene crontab de root). | MariaDB con `script/database.sql` cargado. **Borra filas** de las tablas de campañas: solo arranca si el `dbname` de `/etc/asterisk/res_config_mysql.conf` termina en `_test`. Nunca apuntarlo a producción. |
+| `php script/test-acl-http.php` | Permisos por HTTP con sesiones reales (administrador completo, administrador limitado a grupos y cliente): lectura y cambios en el Campaign Optimizer, reproceso manual y descarga de grabaciones (coincidencia exacta del `uniqueid`, carpeta del dueño, sin copias temporales). | PHP con cURL y la misma base `_test`. Levanta su propio servidor web en `127.0.0.1`, **borra usuarios, grupos, campañas y CDR** y escribe en `/var/spool/asterisk/monitor`. Nunca en producción. |
 
 El segundo ejecuta `cron.php MassiveCall` y `cron.php PhoneBooksReprocess` reales contra esa base y escribe archivos `.call` en `/var/spool/asterisk/outgoing`, así que debe correrse en una máquina sin Asterisk en servicio. No prueba Asterisk, AGI, cobro ni la interfaz.
 
