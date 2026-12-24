@@ -144,81 +144,26 @@ class CallController extends Controller
 
     private function findLocalRecordingFile($username, $uniqueid)
     {
-        $uniqueid = trim((string) $uniqueid);
-        if ($uniqueid === '') {
-            return null;
+        return RecordingLocator::find($username, $uniqueid);
+    }
+
+    /** Sends recording data that is already in memory, so no copy has to be written on this server. */
+    private function streamRecordingContent($content, $downloadName, $contentType = 'audio/x-gsm')
+    {
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
         }
 
-        $baseDirs = [
-            '/var/spool/asterisk/monitor/' . $username,
-            '/var/spool/asterisk/monitor',
-            '/usr/local/src/magnus/monitor/' . $username,
-            '/usr/local/src/magnus/monitor',
-            '/var/www/html/mbilling/tmp',
-        ];
-
-        // 1. Direct glob across common patterns and subdirectories
-        $patterns = [
-            "/var/spool/asterisk/monitor/{$username}/*{$uniqueid}*",
-            "/var/spool/asterisk/monitor/{$username}/*/*{$uniqueid}*",
-            "/var/spool/asterisk/monitor/*{$uniqueid}*",
-            "/var/spool/asterisk/monitor/*/*{$uniqueid}*",
-            "/usr/local/src/magnus/monitor/{$username}/*{$uniqueid}*",
-            "/usr/local/src/magnus/monitor/*{$uniqueid}*",
-            "/var/www/html/mbilling/tmp/*{$uniqueid}*",
-        ];
-
-        foreach ($patterns as $pattern) {
-            $matches = @glob($pattern);
-            if (!empty($matches)) {
-                foreach ($matches as $match) {
-                    if (is_file($match) && is_readable($match) && filesize($match) > 0) {
-                        return $match;
-                    }
-                }
-            }
-        }
-
-        // 2. Directory traversal fallback
-        foreach ($baseDirs as $dir) {
-            if (!is_dir($dir) || !is_readable($dir)) {
-                continue;
-            }
-            $dirHandle = @opendir($dir);
-            if (!$dirHandle) {
-                continue;
-            }
-            while (false !== ($file = readdir($dirHandle))) {
-                if ($file === '.' || $file === '..') {
-                    continue;
-                }
-                $fullPath = $dir . '/' . $file;
-                if (is_file($fullPath) && strpos($file, $uniqueid) !== false && is_readable($fullPath) && filesize($fullPath) > 0) {
-                    closedir($dirHandle);
-                    return $fullPath;
-                }
-                if (is_dir($fullPath)) {
-                    $subHandle = @opendir($fullPath);
-                    if ($subHandle) {
-                        while (false !== ($subFile = readdir($subHandle))) {
-                            if ($subFile === '.' || $subFile === '..') {
-                                continue;
-                            }
-                            $subFullPath = $fullPath . '/' . $subFile;
-                            if (is_file($subFullPath) && strpos($subFile, $uniqueid) !== false && is_readable($subFullPath) && filesize($subFullPath) > 0) {
-                                closedir($subHandle);
-                                closedir($dirHandle);
-                                return $subFullPath;
-                            }
-                        }
-                        closedir($subHandle);
-                    }
-                }
-            }
-            closedir($dirHandle);
-        }
-
-        return null;
+        header('Content-Description: File Transfer');
+        header('Content-Type: ' . $contentType);
+        header('Content-Disposition: attachment; filename="' . $downloadName . '"');
+        header('Content-Transfer-Encoding: binary');
+        header('Expires: 0');
+        header('Cache-Control: must-revalidate, post-check=0, pre-check=0');
+        header('Pragma: public');
+        header('Content-Length: ' . strlen($content));
+        echo $content;
+        exit;
     }
 
     private function streamRecordingFile($filePath, $downloadName = null)
@@ -311,14 +256,10 @@ class CallController extends Controller
                     $host = $modelCall->idServer->public_ip > 0 ? $modelCall->idServer->public_ip : $srvHost;
                     $url  = 'http://' . $host . '/mbilling/record.php?id=' . urlencode($uniqueid) . '&u=' . urlencode($username);
 
-                    $fileContent = @file_get_contents($url);
+                    $fileContent = RecordingLocator::isValidUniqueid($uniqueid) ? @file_get_contents($url) : false;
                     if ($fileContent !== false && strlen($fileContent) > 0) {
-                        $tmpPath = "/var/www/html/mbilling/tmp/" . $uniqueid . ".gsm";
-                        if (@file_put_contents($tmpPath, $fileContent) !== false) {
-                            $this->streamRecordingFile($tmpPath, $uniqueid . '.gsm');
-                            @unlink($tmpPath);
-                            exit;
-                        }
+                        // Delivered from memory: a copy in the web folder stayed there after every download.
+                        $this->streamRecordingContent($fileContent, $uniqueid . '.gsm');
                     }
                 }
             }
@@ -371,6 +312,7 @@ class CallController extends Controller
             $filter = $this->createCondition($filter);
 
             $this->filter = $this->extraFilter($filter);
+            $this->applyFilterToLimitedAdmin();
 
             $criteria = new CDbCriteria([
                 'condition' => $this->filter,
@@ -388,9 +330,14 @@ class CallController extends Controller
 
             if (isset($modelCdr[0]->id)) {
 
-                $tarFile = '/var/www/html/mbilling/tmp/records_' . Yii::app()->session['username'] . '.tar';
-                @unlink($tarFile);
-                @unlink($tarFile . '.gz');
+                // Built outside the web folder, under a name nobody can guess, and removed when the
+                // request ends even if the download is interrupted.
+                $tarFile = sys_get_temp_dir() . '/mbrec_' . bin2hex(random_bytes(12)) . '.tar';
+                register_shutdown_function(function () use ($tarFile) {
+                    @unlink($tarFile);
+                    @unlink($tarFile . '.gz');
+                });
+                $downloadName = 'records_' . preg_replace('/[^A-Za-z0-9_.-]/', '_', (string) Yii::app()->session['username']) . '.tar.gz';
 
                 $tar        = new PharData($tarFile);
                 $addedCount = 0;
@@ -415,7 +362,7 @@ class CallController extends Controller
 
                     header('Content-Description: File Transfer');
                     header("Content-Type: application/x-gzip");
-                    header('Content-Disposition: attachment; filename=' . basename($tarFile . '.gz'));
+                    header('Content-Disposition: attachment; filename=' . $downloadName);
                     header("Content-Transfer-Encoding: binary");
                     header('Accept-Ranges: bytes');
                     header('Content-Length: ' . filesize($tarFile . '.gz'));
