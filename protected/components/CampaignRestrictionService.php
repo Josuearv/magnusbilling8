@@ -259,4 +259,129 @@ class CampaignRestrictionService
             return false;
         }
     }
+
+    /**
+     * Reactiva manualmente un contacto en UNA campaña: solo toca las agendas asignadas
+     * a esa campaña, nunca el mismo número en agendas de otras campañas o clientes.
+     * La marca MANUAL_REACTIVATION hace que los fallos anteriores dejen de contar
+     * para la suspensión automática.
+     *
+     * @param int $idCampaign
+     * @param string $number
+     * @param string $updatedBy
+     * @return int Contactos de la campaña reactivados
+     */
+    public static function reactivateContact($idCampaign, $number, $updatedBy = 'ADMIN')
+    {
+        $idCampaign = (int) $idCampaign;
+        $canonical  = CampaignAttemptService::normalizeCanonicalNumber($number);
+        $db         = Yii::app()->db;
+
+        $transaction = $db->beginTransaction();
+        try {
+            $db->createCommand(
+                "INSERT INTO pkg_campaign_optimizer_state
+                    (id_campaign, id_phonenumber, policy_status, suspension_reason, suspension_expires_at, updated_by)
+                 SELECT cp.id_campaign, p.id, 'ELIGIBLE', 'MANUAL_REACTIVATION', NULL, :u
+                 FROM pkg_phonenumber p
+                 INNER JOIN pkg_campaign_phonebook cp ON cp.id_phonebook = p.id_phonebook
+                 WHERE cp.id_campaign = :c AND (p.number = :num OR p.number = :canon)
+                 ON DUPLICATE KEY UPDATE
+                    policy_status = 'ELIGIBLE',
+                    suspension_reason = 'MANUAL_REACTIVATION',
+                    suspension_expires_at = NULL,
+                    updated_by = VALUES(updated_by),
+                    updated_at = CURRENT_TIMESTAMP"
+            )->bindValues([':u' => (string) $updatedBy, ':c' => $idCampaign, ':num' => (string) $number, ':canon' => $canonical])->execute();
+
+            $reactivated = $db->createCommand(
+                "UPDATE pkg_phonenumber p
+                 INNER JOIN pkg_campaign_phonebook cp ON cp.id_phonebook = p.id_phonebook
+                 SET p.status = 1, p.try = 0
+                 WHERE cp.id_campaign = :c AND (p.number = :num OR p.number = :canon)"
+            )->bindValues([':c' => $idCampaign, ':num' => (string) $number, ':canon' => $canonical])->execute();
+
+            $db->createCommand(
+                "UPDATE pkg_campaign_failed_analytics SET status_cache = 'ACTIVE'
+                 WHERE id_campaign = :c AND canonical_number = :canon"
+            )->bindValues([':c' => $idCampaign, ':canon' => $canonical])->execute();
+
+            $transaction->commit();
+            return (int) $reactivated;
+        } catch (Exception $e) {
+            $transaction->rollback();
+            throw $e;
+        }
+    }
+
+    /**
+     * Restringe de forma permanente un número para el cliente dueño de la campaña:
+     * la restricción se guarda a su nombre y solo se bloquean sus agendas y campañas.
+     *
+     * @param int $idCampaign
+     * @param string $number
+     * @param string $updatedBy
+     * @return bool False si la campaña no existe
+     */
+    public static function restrictContact($idCampaign, $number, $updatedBy = 'ADMIN')
+    {
+        $idCampaign = (int) $idCampaign;
+        $canonical  = CampaignAttemptService::normalizeCanonicalNumber($number);
+        $db         = Yii::app()->db;
+
+        $owner = (int) $db->createCommand('SELECT id_user FROM pkg_campaign WHERE id = :c')
+            ->bindValue(':c', $idCampaign, PDO::PARAM_INT)
+            ->queryScalar();
+        if ($owner < 1) {
+            return false;
+        }
+
+        $transaction = $db->beginTransaction();
+        try {
+            $exists = (int) $db->createCommand(
+                'SELECT COUNT(*) FROM pkg_restrict_phone WHERE number = :canon AND id_user = :owner'
+            )->bindValues([':canon' => $canonical, ':owner' => $owner])->queryScalar();
+
+            if (! $exists) {
+                $db->createCommand(
+                    'INSERT INTO pkg_restrict_phone (number, id_user, direction) VALUES (:canon, :owner, 3)'
+                )->bindValues([':canon' => $canonical, ':owner' => $owner])->execute();
+            }
+
+            $db->createCommand(
+                "UPDATE pkg_phonenumber p
+                 INNER JOIN pkg_phonebook b ON b.id = p.id_phonebook
+                 SET p.status = 4
+                 WHERE b.id_user = :owner AND (p.number = :num OR p.number = :canon)"
+            )->bindValues([':owner' => $owner, ':num' => (string) $number, ':canon' => $canonical])->execute();
+
+            $db->createCommand(
+                "INSERT INTO pkg_campaign_optimizer_state
+                    (id_campaign, id_phonenumber, policy_status, suspension_reason, suspension_expires_at, updated_by)
+                 SELECT cp.id_campaign, p.id, 'ADMIN_RESTRICTED', 'MANUAL_RESTRICTION', NULL, :u
+                 FROM pkg_phonenumber p
+                 INNER JOIN pkg_campaign_phonebook cp ON cp.id_phonebook = p.id_phonebook
+                 INNER JOIN pkg_campaign c ON c.id = cp.id_campaign
+                 WHERE c.id_user = :owner AND (p.number = :num OR p.number = :canon)
+                 ON DUPLICATE KEY UPDATE
+                    policy_status = 'ADMIN_RESTRICTED',
+                    suspension_reason = 'MANUAL_RESTRICTION',
+                    suspension_expires_at = NULL,
+                    updated_by = VALUES(updated_by)"
+            )->bindValues([':u' => (string) $updatedBy, ':owner' => $owner, ':num' => (string) $number, ':canon' => $canonical])->execute();
+
+            $db->createCommand(
+                "UPDATE pkg_campaign_failed_analytics fa
+                 INNER JOIN pkg_campaign c ON c.id = fa.id_campaign
+                 SET fa.status_cache = 'ADMIN_RESTRICTED'
+                 WHERE c.id_user = :owner AND fa.canonical_number = :canon"
+            )->bindValues([':owner' => $owner, ':canon' => $canonical])->execute();
+
+            $transaction->commit();
+            return true;
+        } catch (Exception $e) {
+            $transaction->rollback();
+            throw $e;
+        }
+    }
 }

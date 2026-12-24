@@ -282,12 +282,17 @@ class CampaignAttemptService
             $maxFailed = $config ? (int) $config->max_failed_attempts : 5;
             $timezone = $config ? $config->timezone : 'America/Bogota';
 
-            // Contar fallos de hoy para este contacto en esta campaña
+            // Contar fallos de hoy para este contacto en esta campaña.
+            // Tras una reactivación manual solo cuentan los fallos posteriores a ella.
             $failCount = Yii::app()->db->createCommand(
-                "SELECT COUNT(*) FROM pkg_campaign_optimizer_attempt
-                 WHERE id_campaign = :c AND id_phonenumber = :p
-                   AND status IN ('BUSY', 'NOANSWER', 'FAILED', 'CONGESTION', 'CANCEL', 'TIMED_OUT')
-                   AND reserved_at >= :startDay AND reserved_at <= :endDay"
+                "SELECT COUNT(*) FROM pkg_campaign_optimizer_attempt a
+                 LEFT JOIN pkg_campaign_optimizer_state react
+                    ON react.id_campaign = a.id_campaign AND react.id_phonenumber = a.id_phonenumber
+                   AND react.suspension_reason = 'MANUAL_REACTIVATION'
+                 WHERE a.id_campaign = :c AND a.id_phonenumber = :p
+                   AND a.status IN ('BUSY', 'NOANSWER', 'FAILED', 'CONGESTION', 'CANCEL', 'TIMED_OUT')
+                   AND a.reserved_at >= :startDay AND a.reserved_at <= :endDay
+                   AND (react.id IS NULL OR a.reserved_at > react.updated_at)"
             )->bindValues([
                 ':c' => (int) $attempt->id_campaign,
                 ':p' => (int) $attempt->id_phonenumber,

@@ -286,8 +286,13 @@ class CampaignAnalyticsService
                  INNER JOIN pkg_phonenumber p ON p.id = a.id_phonenumber
                  LEFT JOIN pkg_campaign_optimizer_config cfg
                     ON cfg.id_campaign = a.id_campaign AND cfg.activated = 1
+                 LEFT JOIN pkg_campaign_optimizer_state react
+                    ON react.id_campaign = a.id_campaign AND react.id_phonenumber = a.id_phonenumber
+                   AND react.suspension_reason = 'MANUAL_REACTIVATION'
                  WHERE a.status IN ('BUSY', 'NOANSWER', 'FAILED', 'CANCEL', 'CONGESTION', 'TIMED_OUT')
                    AND a.reserved_at >= :startOfDay AND a.reserved_at <= :endOfDay2
+                   -- tras una reactivación manual solo cuentan los fallos posteriores a ella
+                   AND (react.id IS NULL OR a.reserved_at > react.updated_at)
                  GROUP BY a.id_campaign, a.id_phonenumber, cfg.max_failed_attempts
                  HAVING COUNT(*) >= COALESCE(cfg.max_failed_attempts, 5)
                  ON DUPLICATE KEY UPDATE

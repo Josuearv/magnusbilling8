@@ -68,8 +68,8 @@ function resetData()
 function addUser($id, $username)
 {
     run(
-        "INSERT INTO pkg_user (id, id_user, id_group, username, password, credit, active) VALUES (:id, 1, 3, :u, 'x', 100, 1)",
-        [':id' => $id, ':u' => $username]
+        "INSERT INTO pkg_user (id, id_user, id_group, username, password, credit, active, callingcard_pin) VALUES (:id, 1, 3, :u, 'x', 100, 1, :pin)",
+        [':id' => $id, ':u' => $username, ':pin' => 100000 + $id]
     );
 }
 
@@ -303,6 +303,95 @@ check(
     ($byStatus['NOANSWER'] ?? 0) === 1 && ($byStatus['DISPATCHED'] ?? 0) === 2,
     json_encode($byStatus)
 );
+
+// ---------------------------------------------------------------------------
+// "Reactivate" and "Restrict" from the failed analytics window
+// ---------------------------------------------------------------------------
+function addFailedAttempt($idCampaign, $idPhonenumber, $idOwner, $number, $reservedSql)
+{
+    run(
+        "INSERT INTO pkg_campaign_optimizer_attempt
+            (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, hangupcause, sip_code, reserved_at, dispatched_at, finalized_at)
+         VALUES (UUID(), :c, :p, :o, :n, :n2, 'NOANSWER', 19, '480', $reservedSql, $reservedSql, $reservedSql)",
+        [':c' => $idCampaign, ':p' => $idPhonenumber, ':o' => $idOwner, ':n' => $number, ':n2' => $number]
+    );
+}
+
+function stateOf($idCampaign, $idPhonenumber)
+{
+    return (string) scalar(
+        'SELECT policy_status FROM pkg_campaign_optimizer_state WHERE id_campaign = :c AND id_phonenumber = :p',
+        [':c' => $idCampaign, ':p' => $idPhonenumber]
+    );
+}
+
+function cacheOf($idCampaign)
+{
+    return (string) scalar('SELECT status_cache FROM pkg_campaign_failed_analytics WHERE id_campaign = :c', [':c' => $idCampaign]);
+}
+
+function twoClientsSharingANumber()
+{
+    resetData();
+    LoadConfig::getConfig();
+    addUser(2, 'clientA');
+    addUser(3, 'clientB');
+    addPhonebook(21, 2);
+    addPhonebook(22, 3);
+    addCampaign(61, 2, [21]);
+    addCampaign(62, 3, [22]);
+    addOptimizerConfig(61, 'ACTIVE', ['max_failed_attempts' => 2]);
+    addOptimizerConfig(62, 'ACTIVE', ['max_failed_attempts' => 2]);
+    addNumber(301, 21, '573009990001', 2);
+    addNumber(302, 22, '573009990001', 2);
+    foreach ([[61, 301], [62, 302]] as $pair) {
+        run(
+            "INSERT INTO pkg_campaign_optimizer_state (id_campaign, id_phonenumber, policy_status, suspension_reason, suspension_expires_at)
+             VALUES (:c, :p, 'TEMP_SUSPENDED', 'MAX_FAILURES_REACHED (2 fails)', NOW() + INTERVAL 2 HOUR)",
+            [':c' => $pair[0], ':p' => $pair[1]]
+        );
+        run(
+            "INSERT INTO pkg_campaign_failed_analytics (id_campaign, canonical_number, local_date, total_fails, fails_noanswer, last_attempt_at, status_cache)
+             VALUES (:c, '573009990001', CURDATE(), 2, 2, NOW(), 'TEMP_SUSPENDED')",
+            [':c' => $pair[0]]
+        );
+    }
+    // Two failures today, recorded before any manual action.
+    addFailedAttempt(61, 301, 2, '573009990001', 'NOW() - INTERVAL 30 SECOND');
+    addFailedAttempt(61, 301, 2, '573009990001', 'NOW() - INTERVAL 20 SECOND');
+}
+
+twoClientsSharingANumber();
+CampaignRestrictionService::reactivateContact(61, '573009990001', 'tester');
+check('reactivate restores the contact in its own campaign', stateOf(61, 301) === 'ELIGIBLE' && numberStatus(301) === 1 && cacheOf(61) === 'ACTIVE', stateOf(61, 301) . '/' . numberStatus(301) . '/' . cacheOf(61));
+check('reactivate does not touch the same number of another client', stateOf(62, 302) === 'TEMP_SUSPENDED' && numberStatus(302) === 2 && cacheOf(62) === 'TEMP_SUSPENDED', stateOf(62, 302) . '/' . numberStatus(302) . '/' . cacheOf(62));
+
+CampaignAnalyticsService::syncAllAnalyticsAndFailedCdr(0);
+check('a manual reactivation survives the next sync', stateOf(61, 301) === 'ELIGIBLE', stateOf(61, 301));
+
+// One more failure, finalized through the per-attempt path: 1 failure since the reactivation, limit is 2.
+run(
+    "INSERT INTO pkg_campaign_optimizer_attempt (attempt_uuid, id_campaign, id_phonenumber, id_user_owner, original_number, canonical_number, status, reserved_at, dispatched_at)
+     VALUES (UUID(), 61, 301, 2, '573009990001', '573009990001', 'DISPATCHED', NOW() + INTERVAL 2 SECOND, NOW() + INTERVAL 2 SECOND)"
+);
+CampaignAttemptService::markFinalized((int) db()->getLastInsertID(), 'BUSY', 17, '486', 'TEST');
+check('one failure after a reactivation does not suspend the contact again', stateOf(61, 301) === 'ELIGIBLE', stateOf(61, 301));
+
+addFailedAttempt(61, 301, 2, '573009990001', 'NOW() + INTERVAL 5 SECOND');
+CampaignAnalyticsService::syncAllAnalyticsAndFailedCdr(0);
+check('new failures after the reactivation suspend the contact again', stateOf(61, 301) === 'TEMP_SUSPENDED', stateOf(61, 301));
+
+twoClientsSharingANumber();
+CampaignRestrictionService::restrictContact(61, '573009990001', 'tester');
+$restrictOwners = db()->createCommand("SELECT id_user FROM pkg_restrict_phone WHERE number = '573009990001'")->queryColumn();
+check('restrict stores the number under the campaign owner', array_map('intval', $restrictOwners) === [2], implode(',', $restrictOwners));
+check('restrict blocks the contact in its own campaign', stateOf(61, 301) === 'ADMIN_RESTRICTED' && numberStatus(301) === 4 && cacheOf(61) === 'ADMIN_RESTRICTED', stateOf(61, 301) . '/' . numberStatus(301) . '/' . cacheOf(61));
+check('restrict does not touch the same number of another client', stateOf(62, 302) === 'TEMP_SUSPENDED' && numberStatus(302) === 2 && cacheOf(62) === 'TEMP_SUSPENDED', stateOf(62, 302) . '/' . numberStatus(302) . '/' . cacheOf(62));
+run("UPDATE pkg_campaign_optimizer_state SET policy_status = 'ELIGIBLE' WHERE id_campaign = 62");
+$own   = CampaignRestrictionService::checkEligibility(61, 301, 2, '573009990001');
+$other = CampaignRestrictionService::checkEligibility(62, 302, 3, '573009990001');
+check('the restricted number is not eligible for its owner', $own['eligible'] === false, json_encode($own));
+check('the other client can still call the number', $other['eligible'] === true, json_encode($other));
 
 echo $failures === 0 ? "\nAll checks passed\n" : "\n$failures check(s) failed\n";
 exit($failures === 0 ? 0 : 1);

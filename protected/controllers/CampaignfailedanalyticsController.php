@@ -219,36 +219,18 @@ class CampaignfailedanalyticsController extends Controller
             exit;
         }
 
-        $canonical = CampaignAttemptService::normalizeCanonicalNumber($number);
+        if ($idCampaign < 1) {
+            echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Campaign is required'), 'message' => Yii::t('zii', 'Campaign is required')]);
+            exit;
+        }
 
         try {
-            // 1. Restaurar en pkg_campaign_optimizer_state
-            if ($idCampaign > 0) {
-                Yii::app()->db->createCommand(
-                    "UPDATE pkg_campaign_optimizer_state
-                     SET policy_status = 'ELIGIBLE', suspension_reason = 'MANUAL_REACTIVATION', updated_by = :u
-                     WHERE id_campaign = :c AND id_phonenumber IN (
-                         SELECT id FROM pkg_phonenumber WHERE number = :num OR number = :canon
-                     )"
-                )->bindValues([
-                    ':u' => Yii::app()->session['username'] ?: 'ADMIN',
-                    ':c' => $idCampaign,
-                    ':num' => $number,
-                    ':canon' => $canonical,
-                ])->execute();
-            }
-
-            // 2. Reactivar en pkg_phonenumber
-            Yii::app()->db->createCommand(
-                "UPDATE pkg_phonenumber SET status = 1, try = 0
-                 WHERE number = :num OR number = :canon"
-            )->bindValues([':num' => $number, ':canon' => $canonical])->execute();
-
-            // 3. Actualizar caché en pkg_campaign_failed_analytics
-            Yii::app()->db->createCommand(
-                "UPDATE pkg_campaign_failed_analytics SET status_cache = 'ACTIVE'
-                 WHERE canonical_number = :canon"
-            )->bindValue(':canon', $canonical, PDO::PARAM_STR)->execute();
+            // Solo la campaña de la fila seleccionada: el mismo número puede existir en agendas de otros clientes.
+            CampaignRestrictionService::reactivateContact(
+                $idCampaign,
+                $number,
+                Yii::app()->session['username'] ?: 'ADMIN'
+            );
 
             $msg = Yii::t('zii', 'Number {num} reactivated successfully.', ['{num}' => $number]);
             echo json_encode([
@@ -289,46 +271,20 @@ class CampaignfailedanalyticsController extends Controller
             exit;
         }
 
-        $canonical = CampaignAttemptService::normalizeCanonicalNumber($number);
+        if ($idCampaign < 1) {
+            echo json_encode(['success' => false, 'msg' => Yii::t('zii', 'Campaign is required'), 'message' => Yii::t('zii', 'Campaign is required')]);
+            exit;
+        }
 
         try {
-            // 1. Insertar en pkg_restrict_phone si no existe
-            $exists = (int) Yii::app()->db->createCommand(
-                "SELECT COUNT(*) FROM pkg_restrict_phone WHERE number = :canon AND id_user = 1"
-            )->bindValue(':canon', $canonical, PDO::PARAM_STR)->queryScalar();
-
-            if (!$exists) {
-                Yii::app()->db->createCommand(
-                    "INSERT INTO pkg_restrict_phone (number, id_user, direction) VALUES (:canon, 1, 3)"
-                )->bindValue(':canon', $canonical, PDO::PARAM_STR)->execute();
+            // La restricción queda a nombre del cliente dueño de la campaña y solo afecta a sus agendas.
+            if (! CampaignRestrictionService::restrictContact(
+                $idCampaign,
+                $number,
+                Yii::app()->session['username'] ?: 'ADMIN'
+            )) {
+                throw new CException(Yii::t('zii', 'Campaign not found'));
             }
-
-            // 2. Desactivar en pkg_phonenumber (status = 4: restringido)
-            Yii::app()->db->createCommand(
-                "UPDATE pkg_phonenumber SET status = 4 WHERE number = :num OR number = :canon"
-            )->bindValues([':num' => $number, ':canon' => $canonical])->execute();
-
-            // 3. Marcar en pkg_campaign_optimizer_state
-            if ($idCampaign > 0) {
-                Yii::app()->db->createCommand(
-                    "UPDATE pkg_campaign_optimizer_state
-                     SET policy_status = 'ADMIN_RESTRICTED', suspension_reason = 'MANUAL_RESTRICTION', updated_by = :u
-                     WHERE id_campaign = :c AND id_phonenumber IN (
-                         SELECT id FROM pkg_phonenumber WHERE number = :num OR number = :canon
-                     )"
-                )->bindValues([
-                    ':u' => Yii::app()->session['username'] ?: 'ADMIN',
-                    ':c' => $idCampaign,
-                    ':num' => $number,
-                    ':canon' => $canonical,
-                ])->execute();
-            }
-
-            // 4. Actualizar caché en analítica
-            Yii::app()->db->createCommand(
-                "UPDATE pkg_campaign_failed_analytics SET status_cache = 'ADMIN_RESTRICTED'
-                 WHERE canonical_number = :canon"
-            )->bindValue(':canon', $canonical, PDO::PARAM_STR)->execute();
 
             $msg = Yii::t('zii', 'Number {num} added to permanent restriction list.', ['{num}' => $number]);
             echo json_encode([
