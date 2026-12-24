@@ -456,6 +456,50 @@ class UpdateMysqlCommand extends CConsoleCommand
             $this->update($version);
         }
 
+        //2026-12-24 Campaign Optimizer: índices añadidos después de 8.0.0.16 y cron en servidores actualizados
+        if ($version == '8.0.0.16') {
+            $this->logMessage('Applying database migration 8.0.0.16 -> 8.0.0.17 (Campaign Optimizer indexes and cron).');
+            // Idempotente: solo crea las tablas, columnas e índices que falten.
+            $this->ensureCampaignOptimizerTables();
+
+            if (isset($CRONPATH) && file_exists($CRONPATH)) {
+                $added = self::ensureCronLine(
+                    $CRONPATH,
+                    'cron.php CampaignOptimizer',
+                    '* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer'
+                );
+                $this->logMessage($added ? 'CampaignOptimizer cron entry added.' : 'CampaignOptimizer cron entry already present.');
+            } else {
+                $this->logMessage('Root crontab not found: add the CampaignOptimizer cron entry manually.', true);
+            }
+
+            $version = '8.0.0.17';
+            $this->update($version);
+        }
+
+    }
+
+    /**
+     * Añade una línea al crontab si ninguna línea activa contiene ya $needle.
+     *
+     * @return bool true si la añadió, false si ya estaba o no se pudo escribir
+     */
+    public static function ensureCronLine($cronFile, $needle, $cronLine)
+    {
+        $cron = @file_get_contents($cronFile);
+        if ($cron === false) {
+            return false;
+        }
+
+        foreach (preg_split('/\r?\n/', $cron) as $line) {
+            $line = trim($line);
+            if ($line !== '' && $line[0] !== '#' && stripos($line, $needle) !== false) {
+                return false;
+            }
+        }
+
+        $prefix = ($cron === '' || substr($cron, -1) === "\n") ? '' : "\n";
+        return file_put_contents($cronFile, $prefix . $cronLine . "\n", FILE_APPEND) !== false;
     }
 
     private function tableExists($table)
