@@ -479,6 +479,7 @@ class CallController extends Controller
         $filter       = $filter ? $this->createCondition($filter) : $this->defaultFilter;
         $this->filter = $this->fixedWhere ? $filter . ' ' . $this->fixedWhere : $filter;
         $this->filter = $this->extraFilter($filter);
+        $this->applyFilterToLimitedAdmin();
 
         $modelCall = $this->abstractModel->find([
             'select'    => 'SUM(t.buycost) AS buycost, SUM(t.sessionbill) AS sessionbill ',

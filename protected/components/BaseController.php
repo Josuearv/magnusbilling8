@@ -75,6 +75,7 @@ class BaseController extends CController
     public $fixedWhere     = null;
     public $paramsFilter;
     public $nofilterPerAdminGroup    = [];
+    public $readOnlyForLimitedAdmin  = [];
     public $controllerAllowUpdateAll = [];
     public $relationFilter           = [];
     public $fieldsInvisibleClient    = [];
@@ -595,6 +596,23 @@ class BaseController extends CController
     }
 
     /**
+     * The groups are what limits an administrator restricted to some of them: it may look at the group
+     * modules, never change them, or it could lift its own limit.
+     */
+    protected function beforeAction($action)
+    {
+        if (
+            in_array(strtolower((string) $this->controllerName), array_map('strtolower', $this->readOnlyForLimitedAdmin), true)
+            && ! in_array(strtolower((string) $action->id), ['read', 'index', 'getusertype'], true)
+            && CampaignAccess::limitedAdminGroup() !== null
+        ) {
+            $this->sendError('Invalid or unauthorized record.', [], 403);
+        }
+
+        return parent::beforeAction($action);
+    }
+
+    /**
      * Condition, on the alias t, that keeps the rows of this module that belong to the groups of a limited
      * administrator. Bind :idgA0 to the administrator's group. Null when the rows have no owner: a limited
      * administrator then gets none of them, unless the module is listed in $nofilterPerAdminGroup.
@@ -777,18 +795,18 @@ class BaseController extends CController
             $model->attributes = $values;
             // A limited administrator may not leave the record outside its groups either: new owner,
             // new phonebook, new group... The result is checked before it is kept.
-            $limited = $this->limitedAdminScope() !== null
-                ? (Yii::app()->db->currentTransaction ?: Yii::app()->db->beginTransaction())
-                : null;
+            $scoped  = $this->limitedAdminScope() !== null;
+            $limited = $scoped && Yii::app()->db->currentTransaction === null ? Yii::app()->db->beginTransaction() : null;
             try {
                 $this->success = $model->save();
                 $errors        = $model->getErrors();
 
+                if ($scoped && $this->success && ! count($errors) && ! $this->limitedAdminOwns([$model->$namePk])) {
+                    // Inside a transaction someone else opened, undoing it is the only way to drop the change.
+                    ($limited ?: Yii::app()->db->currentTransaction)->rollback();
+                    $this->sendError('Invalid or unauthorized record.', [], 403);
+                }
                 if ($limited !== null) {
-                    if ($this->success && ! count($errors) && ! $this->limitedAdminOwns([$model->$namePk])) {
-                        $limited->rollback();
-                        $this->sendError('Invalid or unauthorized record.', [], 403);
-                    }
                     $limited->commit();
                 }
 
@@ -2190,28 +2208,9 @@ class BaseController extends CController
                         $paramsIn = implode(',', $paramsIn);
                         $condition .= " AND $field IN($paramsIn)";
                     } else {
-                        $value             = $value[0];
-                        $operatorSubSelect = isset($f->operatorSubSelect) ? $f->operatorSubSelect : '=';
-
-                        $table = $f->tableRelated;
-                        $fieldSub = $f->fieldSubSelect;
-                        $fieldWhere = $f->fieldWhere;
-
-                        SqlInject::sanitize($table);
-                        SqlInject::sanitize($fieldSub);
-                        SqlInject::sanitize($fieldWhere);
-
-
-                        $allowedOps = ['=', '>', '<', '>=', '<='];
-                        if (!in_array($operatorSubSelect, $allowedOps)) {
-                            exit;
-                        }
-
-                        $paramName = "p$key";
-                        $this->paramsFilter[$paramName] = $value;
-
-                        $subSelect         = "SELECT DISTINCT $fieldSub FROM $table WHERE $fieldWhere $operatorSubSelect :$paramName";
-                        $condition .= " AND $field IN($subSelect)";
+                        // A filter that named another table had its table and columns written straight into
+                        // the query, which let any logged-in user read other tables. The panel never sends one.
+                        $this->sendError('Invalid request parameters. Check the submitted values.', [], 400);
                     }
                     break;
             }

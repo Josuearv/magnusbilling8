@@ -36,6 +36,13 @@ class Controller extends BaseController
         'campaignoptimizerlog',
     ];
 
+    // Modules an administrator limited to some groups may read but not change: they define its limit.
+    public $readOnlyForLimitedAdmin = [
+        'groupUser',
+        'groupUserGroup',
+        'groupModule',
+    ];
+
     //Allowed controllers to no admin users use updateall
     public $controllerAllowUpdateAll = [
         'rateCallshop',

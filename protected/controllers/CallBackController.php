@@ -41,11 +41,26 @@ class CallBackController extends Controller
         # recebe os parametros para o filtro
         $filter = $_POST['filter'];
 
-        $filter = $filter ? $this->createCondition(json_decode($filter)) : '';
+        $this->filter = $filter ? $this->createCondition(json_decode($filter)) : '1';
+        // Each role relaunches only what it may list: a client its own callbacks, a reseller those of its
+        // clients, an administrator limited to some groups those of its groups.
+        $this->filter = $this->extraFilter($this->filter);
+        $this->applyFilterToLimitedAdmin();
+        // A reseller's limit is a condition on the owner's account: it becomes a join.
+        $this->join = '';
+        $this->convertRelationFilter();
+        SqlInject::sanitize($this->join);
+        SqlInject::sanitize($this->filter);
 
-        $filter = preg_replace('/t.status/', 'status', $filter);
-
-        CallBack::model()->updateAll(['status' => '1', 'num_attempt' => 0, 'sessiontime' => 0], $filter, $this->paramsFilter);
+        // The filter names its columns with the alias t, which updateAll() does not give the table.
+        $command = Yii::app()->db->createCommand(
+            'UPDATE pkg_callback t ' . $this->join . ' SET t.status = :relaunchStatus, t.num_attempt = 0, t.sessiontime = 0 WHERE ' . $this->filter
+        );
+        $command->bindValue(':relaunchStatus', '1', PDO::PARAM_STR);
+        foreach ((array) $this->paramsFilter as $name => $value) {
+            $command->bindValue(':' . ltrim($name, ':'), $value, PDO::PARAM_STR);
+        }
+        $command->execute();
         echo json_encode([
             'success' => true,
             'msg'     => $this->msgSuccess,

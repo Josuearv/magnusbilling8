@@ -196,6 +196,8 @@ function resetData()
     run('DELETE FROM pkg_group_module WHERE id_group > 3');
     run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module IN ('campaignoptimizerconfig', 'campaign')");
     run('DELETE FROM pkg_group_user WHERE id > 3');
+    // A failed run of the group checks can leave the client group as an administrator group.
+    run('UPDATE pkg_group_user SET id_user_type = 3 WHERE id = 3');
     run("DELETE FROM pkg_servers WHERE name = 'acl-test-remote'");
     // The panel blocks an address after three requests it takes for SQL injection.
     run("DELETE FROM pkg_log WHERE description LIKE '%SQL inject%'");
@@ -584,6 +586,81 @@ check('a session that never loaded the menu lists no campaign of another group',
 $direct->post('campaign/save', ['rows' => json_encode(['id' => 72, 'name' => 'taken'])]);
 $direct->post('phoneNumber/destroy', ['rows' => json_encode(['id' => 602])]);
 check('and cannot change or delete what belongs to another group', $name('pkg_campaign', 72) === 'camp72' && $exists('pkg_phonenumber', 602));
+
+// A filter that names another table: the panel never sends one, and it was a way to write SQL.
+fixtures();
+$related = function ($table, $where) {
+    return json_encode([['type' => 'list', 'field' => 'id', 'value' => 1, 'tableRelated' => $table, 'fieldSubSelect' => 'id', 'fieldWhere' => $where]]);
+};
+$numberColumns = json_encode([['header' => 'Number', 'dataIndex' => 'number'], ['header' => 'pb', 'dataIndex' => 'id_phonebook']]);
+$export = $limited->get('phoneNumber/csv', ['columns' => $numberColumns, 'filter' => $related('pkg_phonenumber', '1 = 1) OR (1 = 1 OR 1')]);
+check('a filter that names another table cannot widen what the limited administrator exports', strpos($export['body'], '573002220002') === false, substr($export['body'], 0, 200));
+$export = $limited->get('phoneNumber/csv', ['columns' => $numberColumns, 'filter' => $related('pkg_phonenumber', '1 = 0) UNION SELECT/**/ username, password FROM pkg_user idPhonebook WHERE 1 = 1 OR (1')]);
+check('nor read the accounts table through an export', strpos($export['body'], 'fulladmin') === false, substr($export['body'], 0, 200));
+$export = $full->get('phoneNumber/csv', ['columns' => $numberColumns, 'filter' => $related('pkg_phonenumber', '1 = 0) UNION SELECT/**/ username, password FROM pkg_user idPhonebook WHERE 1 = 1 OR (1')]);
+check('nor does it for any other user', strpos($export['body'], 'ladmin') === false, substr($export['body'], 0, 200));
+$limited->post('phoneNumber/reprocesar', ['filter' => $related('pkg_phonenumber', '1 = 1)) OR ((1 = 1 OR 1')]);
+check('nor reactivate numbers of another group', (int) scalar('SELECT status FROM pkg_phonenumber WHERE id = 602') === 2);
+foreach ([[951, 51], [952, 52]] as $failed) {
+    insert('pkg_cdr_failed', ['id' => $failed[0], 'id_user' => $failed[1], 'uniqueid' => '1700000009.' . $failed[0], 'calledstation' => '5730000000', 'src' => 'acltest']);
+}
+$failedCalls = $limited->get('callFailed/read', ['page' => 1, 'start' => 0, 'limit' => 25, 'filter' => $related('pkg_cdr_failed', '1 = 1) OR (1 = 1 OR 1')]);
+check('nor list the failed calls of another group', ! in_array(952, array_column($failedCalls['json']['rows'] ?? [], 'id')), substr($failedCalls['body'], 0, 200));
+$failedCalls = $limited->column('callFailed/read', 'id');
+check('the limited administrator lists the failed calls of its clients', $failedCalls == [951], json_encode($failedCalls));
+$picked = $full->column('phoneNumber/read', 'id', ['filter' => json_encode([['type' => 'list', 'field' => 'id', 'value' => [601]]])]);
+check('a filter by a list of values still works', $picked == [601], json_encode($picked));
+run("DELETE FROM pkg_log WHERE description LIKE '%SQL inject%'");
+run("DELETE FROM pkg_firewall WHERE ip = '127.0.0.1'");
+
+// Totals and other actions that work on a filter.
+fixtures();
+foreach ([[911, 51, 1], [912, 52, 100]] as $call) {
+    insert('pkg_cdr', ['id' => $call[0], 'id_user' => $call[1], 'uniqueid' => '1700000008.' . $call[0], 'calledstation' => '5730000000', 'src' => 'acltest', 'sessionbill' => $call[2], 'buycost' => 0]);
+}
+$total = $limited->post('call/getTotal');
+check('the limited administrator call total adds only the calls of its clients', (float) ($total['json']['sumsessionbill'] ?? -1) === 1.0, substr($total['body'], 0, 200));
+$total = $full->post('call/getTotal');
+check('the full administrator call total adds every call', (float) ($total['json']['sumsessionbill'] ?? -1) === 101.0, substr($total['body'], 0, 200));
+foreach ([[921, 51], [922, 52]] as $callback) {
+    insert('pkg_callback', ['id' => $callback[0], 'id_user' => $callback[1], 'id_did' => 0, 'status' => '3', 'num_attempt' => 5, 'sessiontime' => 0]);
+}
+$limited->post('callBack/reprocesar', ['filter' => json_encode([['type' => 'string', 'comparison' => 'eq', 'field' => 'status', 'value' => '3']])]);
+check('the limited administrator cannot relaunch the callbacks of another group', (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 922') === 5);
+check('and does relaunch those of its clients', (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 921') === 0);
+run('UPDATE pkg_callback SET num_attempt = 5');
+$client->post('callBack/reprocesar', ['filter' => json_encode([['type' => 'string', 'comparison' => 'eq', 'field' => 'status', 'value' => '3']])]);
+check('a client cannot relaunch the callbacks of another client', (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 922') === 5);
+// A reseller: its limit reaches the query as a join with the owner's account.
+insert('pkg_user', ['id' => 56, 'id_user' => 1, 'id_group' => 2, 'username' => 'reseller', 'password' => PASSWORD, 'credit' => 0, 'active' => 1, 'callingcard_pin' => 100056]);
+insert('pkg_user', ['id' => 57, 'id_user' => 56, 'id_group' => 3, 'username' => 'resold', 'password' => PASSWORD, 'credit' => 0, 'active' => 1, 'callingcard_pin' => 100057]);
+insert('pkg_callback', ['id' => 923, 'id_user' => 57, 'id_did' => 0, 'status' => '3', 'num_attempt' => 5, 'sessiontime' => 0]);
+$reseller = new Panel($base);
+check('the reseller can log in', $reseller->login('reseller', PASSWORD));
+$reseller->post('callBack/reprocesar', ['filter' => json_encode([['type' => 'string', 'comparison' => 'eq', 'field' => 'status', 'value' => '3']])]);
+check('a reseller relaunches the callbacks of its own clients', (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 923') === 0);
+check('and not those of the clients of others', (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 922') === 5 && (int) scalar('SELECT num_attempt FROM pkg_callback WHERE id = 921') === 5);
+run('DELETE FROM pkg_callback WHERE id IN (921, 922, 923)');
+run('DELETE FROM pkg_cdr');
+
+// The groups are what limits it: a limited administrator may look at them, not change them.
+fixtures();
+$limited->post('groupUserGroup/save', ['rows' => json_encode(['id' => 10, 'id_group' => []])]);
+check('the limited administrator cannot remove its own limit', (int) scalar('SELECT COUNT(*) FROM pkg_group_user_group WHERE id_group_user = 10') === 1);
+$limited->post('groupUserGroup/save', ['rows' => json_encode(['id' => 10, 'id_group' => [3, 11]])]);
+check('nor add a group to it', (int) scalar('SELECT COUNT(*) FROM pkg_group_user_group WHERE id_group_user = 10') === 1);
+$limited->post('groupUser/save', ['rows' => json_encode(['id' => 11, 'name' => 'taken'])]);
+$limited->post('groupUser/save', ['rows' => json_encode(['id' => 3, 'id_user_type' => 1])]);
+check('nor change a group', $name('pkg_group_user', 11) === 'Clients B' && (int) scalar('SELECT id_user_type FROM pkg_group_user WHERE id = 3') === 3, $name('pkg_group_user', 11));
+insert('pkg_group_user', ['id' => 13, 'name' => 'Empty group', 'id_user_type' => 3]);
+$limited->post('groupUser/destroy', ['rows' => json_encode(['id' => 13])]);
+check('nor delete one', $exists('pkg_group_user', 13));
+$limited->post('groupUser/clone', ['id' => 1]);
+check('nor copy one', (int) scalar('SELECT COUNT(*) FROM pkg_group_user WHERE id > 13') === 0);
+$saved = $full->post('groupUser/save', ['rows' => json_encode(['id' => 11, 'name' => 'Clients B2'])]);
+check('the full administrator can change a group', $name('pkg_group_user', 11) === 'Clients B2', substr($saved['body'], 0, 200));
+$full->post('groupUser/destroy', ['rows' => json_encode(['id' => 13])]);
+check('and delete one', ! $exists('pkg_group_user', 13));
 
 // ---------------------------------------------------------------------------
 // Manual reprocess of phone numbers
