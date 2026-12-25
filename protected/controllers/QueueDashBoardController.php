@@ -53,16 +53,10 @@ class QueueDashBoardController extends Controller
         return $filter;
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** A row belongs to the owner of its queue. */
+    protected function limitedAdminCondition()
     {
-        if (Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true) {
-            $this->join .= ' JOIN pkg_queue q ON t.id_queue = q.id
-                            JOIN pkg_user u ON u.id = q.id_user';
-            $this->filter .= " AND u.id_group IN (SELECT gug.id_group F
-                                ROM pkg_group_user_group gug
-                                WHERE gug.id_group_user = :idgA0)";
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
-        }
+        return 't.id_queue IN (SELECT q.id FROM pkg_queue q WHERE ' . CampaignAccess::ownerCondition('q.id_user') . ')';
     }
 
     public function getQueue()

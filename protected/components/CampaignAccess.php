@@ -31,6 +31,12 @@ class CampaignAccess
         return self::$limitedGroup = $limited ? $idGroup : null;
     }
 
+    /** Condition that keeps only the users of the groups the limited administrator may see. */
+    public static function groupCondition($groupColumn)
+    {
+        return $groupColumn . ' IN (SELECT gug.id_group FROM pkg_group_user_group gug WHERE gug.id_group_user = :idgA0)';
+    }
+
     /** Condition that keeps only the rows whose owner column is a user the limited administrator may see. */
     public static function ownerCondition($ownerColumn)
     {
@@ -59,7 +65,7 @@ class CampaignAccess
     }
 
     /** Whether the logged-in user may work with what belongs to this user id (false or null: nothing found). */
-    private static function canAccessOwner($owner)
+    public static function canAccessOwner($owner)
     {
         if ($owner === false || $owner === null) {
             return false;

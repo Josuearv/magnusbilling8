@@ -9,7 +9,8 @@
  *
  * An administrator limited to some client groups may read, save one record, delete records
  * by id and call the actions listed in $limitedAdminActions, always for campaigns of its own
- * clients. Exports and changes by filter are refused for it: those paths do not carry the limit.
+ * clients. Exports and changes by filter stay refused for it here, although the base class now carries
+ * the limit on those paths too.
  */
 class CampaignScopedController extends Controller
 {
@@ -27,13 +28,10 @@ class CampaignScopedController extends Controller
         return parent::beforeAction($action);
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** A row belongs to the owner of its campaign. */
+    protected function limitedAdminCondition()
     {
-        $group = CampaignAccess::limitedAdminGroup();
-        if ($group !== null) {
-            $this->addTrustedFilter(CampaignAccess::campaignCondition('t.id_campaign'));
-            $this->paramsFilter['idgA0'] = $group;
-        }
+        return CampaignAccess::campaignCondition('t.id_campaign');
     }
 
     /** Stops the request unless the logged-in user may work with this campaign. */

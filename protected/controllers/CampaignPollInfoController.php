@@ -38,17 +38,10 @@ class CampaignPollInfoController extends Controller
         parent::init();
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** An answer belongs to the owner of its poll. */
+    protected function limitedAdminCondition()
     {
-        if (Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true) {
-            $this->join .= ' JOIN pkg_campaign_poll cp ON cp.id_user = t.id';
-            $this->join .= ' JOIN pkg_user ub ON cp.id_user = ub.id';
-            $this->filter .= " AND ub.id_group IN (SELECT gug.id_group
-                                FROM pkg_group_user_group gug
-                                WHERE gug.id_group_user = :idgA0)";
-
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
-        }
+        return 't.id_campaign_poll IN (SELECT cp.id FROM pkg_campaign_poll cp WHERE ' . CampaignAccess::ownerCondition('cp.id_user') . ')';
     }
 
     public function extraFilterCustomClient($filter)

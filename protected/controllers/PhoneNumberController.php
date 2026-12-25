@@ -41,15 +41,10 @@ class PhoneNumberController extends Controller
         parent::init();
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** A number belongs to the owner of its phonebook. */
+    protected function limitedAdminCondition()
     {
-        if (Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true) {
-            $this->join .= ' JOIN pkg_user b ON g.id_user = b.id';
-            $this->filter .= " AND b.id_group IN (SELECT gug.id_group
-                                FROM pkg_group_user_group gug
-                                WHERE gug.id_group_user = :idgA0)";
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
-        }
+        return 't.id_phonebook IN (SELECT pb.id FROM pkg_phonebook pb WHERE ' . CampaignAccess::ownerCondition('pb.id_user') . ')';
     }
 
     public function extraFilterCustomAgent($filter)

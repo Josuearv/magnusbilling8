@@ -2,8 +2,8 @@
 /**
  * Permission tests over HTTP: logs into the panel as a full administrator, as an
  * administrator limited to some client groups and as a client, and checks what each
- * one can read and change in the Campaign Optimizer, the manual reprocess and the
- * call recordings.
+ * one can read and change in the Campaign Optimizer, the manual reprocess, the call
+ * recordings and the standard lists, exports, saves and deletes of the panel.
  *
  * Run: php script/test-acl-http.php
  *
@@ -194,7 +194,7 @@ function resetData()
     }
     run('DELETE FROM pkg_user WHERE id > 1');
     run('DELETE FROM pkg_group_module WHERE id_group > 3');
-    run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module = 'campaignoptimizerconfig'");
+    run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module IN ('campaignoptimizerconfig', 'campaign')");
     run('DELETE FROM pkg_group_user WHERE id > 3');
     run("DELETE FROM pkg_servers WHERE name = 'acl-test-remote'");
     // The panel blocks an address after three requests it takes for SQL injection.
@@ -263,6 +263,17 @@ function fixtures()
 function policyOf($idPhonenumber)
 {
     return (string) scalar('SELECT policy_status FROM pkg_campaign_optimizer_state WHERE id_phonenumber = :p', [':p' => $idPhonenumber]);
+}
+
+// script/database.sql is the schema of version 8.0.0.0; saving a campaign needs two columns that the
+// migration to 8.0.0.3 adds on a real installation.
+foreach ([
+    'whatsapp_template_name'     => "VARCHAR(512) NOT NULL DEFAULT 'hello_world'",
+    'whatsapp_template_language' => "VARCHAR(20) NOT NULL DEFAULT 'en_US'",
+] as $column => $definition) {
+    if (! scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'pkg_campaign' AND column_name = :c", [':c' => $column])) {
+        run("ALTER TABLE pkg_campaign ADD `$column` $definition");
+    }
 }
 
 $base = 'http://127.0.0.1:' . ($port = freePort()) . '/index.php/';
@@ -401,6 +412,180 @@ check('nor changes or deletes optimizer data of another client', (int) scalar('S
 run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module = 'campaignoptimizerconfig'");
 
 // ---------------------------------------------------------------------------
+// The limited administrator in the standard modules: lists, exports, saves and deletes
+// ---------------------------------------------------------------------------
+function injectionLog()
+{
+    return (int) scalar("SELECT COUNT(*) FROM pkg_log WHERE description LIKE '%SQL inject%'");
+}
+
+fixtures();
+foreach ([
+    'campaign/read'    => ['campaigns', [71, 72], [71]],
+    'phoneBook/read'   => ['phonebooks', [61, 62], [61]],
+    'phoneNumber/read' => ['phone numbers', [601, 602], [601]],
+] as $path => $case) {
+    $all = $full->column($path, 'id');
+    check("the full administrator lists the {$case[0]} of every client", $all == $case[1], json_encode($all));
+    $own = $limited->column($path, 'id');
+    check("the limited administrator lists only the {$case[0]} of its clients", $own == $case[2], json_encode($own));
+}
+$groups = $limited->column('groupUser/read', 'id');
+check('the limited administrator gets only its groups to choose from', $groups == [3], json_encode($groups));
+$users = $limited->column('user/read', 'username');
+check('the limited administrator lists only the users of its groups', $users == ['clienta'], json_encode($users));
+check('listing as a limited administrator is not taken for an attack', injectionLog() === 0 && (int) scalar("SELECT COUNT(*) FROM pkg_firewall WHERE ip = '127.0.0.1'") === 0, 'log=' . injectionLog());
+
+$export = $limited->get('campaign/csv', ['columns' => json_encode([['header' => 'Name', 'dataIndex' => 'name']])]);
+check('the limited administrator exports only the campaigns of its clients', strpos($export['body'], 'camp71') !== false && strpos($export['body'], 'camp72') === false, substr($export['body'], 0, 200));
+$export = $full->get('campaign/csv', ['columns' => json_encode([['header' => 'Name', 'dataIndex' => 'name']])]);
+check('the full administrator exports the campaigns of every client', strpos($export['body'], 'camp71') !== false && strpos($export['body'], 'camp72') !== false, substr($export['body'], 0, 200));
+
+// Every module with a standard list: where the full administrator gets a list, the limited one gets a
+// list too (never a server error, never a block), and no row of a user outside its groups.
+$foreign = array_map('intval', db()->createCommand('SELECT id FROM pkg_user WHERE id_group NOT IN (SELECT id_group FROM pkg_group_user_group WHERE id_group_user = 10)')->queryColumn());
+// Modules the panel deliberately leaves outside the limit (shared settings, plans, trunks...).
+Yii::import('application.components.*');
+$exempt  = (new ReflectionClass('Controller'))->getDefaultProperties()['nofilterPerAdminGroup'];
+$broken  = [];
+$leaks   = [];
+$listed  = 0;
+foreach (glob($root . '/protected/controllers/*Controller.php') as $file) {
+    if (! preg_match('/abstractModel\s*=\s*\w+::model\(\)/', file_get_contents($file))) {
+        continue;
+    }
+    $module   = lcfirst(basename($file, 'Controller.php'));
+    $params   = ['page' => 1, 'start' => 0, 'limit' => 50];
+    $expected = $full->get("$module/read", $params);
+    if (! isset($expected['json']['rows']) || ! is_array($expected['json']['rows'])) {
+        continue; // not a list in this installation (no table, needs Asterisk...)
+    }
+    $listed++;
+    $answer = $limited->get("$module/read", $params);
+    if (! isset($answer['json']['rows']) || ! is_array($answer['json']['rows']) || ($answer['json']['success'] ?? null) === false) {
+        $broken[] = $module . ': ' . substr(preg_replace('/\s+/', ' ', strip_tags($answer['body'])), 0, 160);
+        continue;
+    }
+    foreach ($answer['json']['rows'] as $row) {
+        if (is_array($row) && isset($row['id_user']) && in_array((int) $row['id_user'], $foreign, true) && $module !== 'user' && ! in_array($module, $exempt, true)) {
+            $leaks[$module] = $module;
+        }
+    }
+}
+check('the limited administrator gets a list wherever the full administrator gets one', $listed > 50 && ! $broken, "$listed lists; " . implode(' | ', $broken));
+check('and none of them shows rows of users outside its groups', ! $leaks, implode(', ', $leaks));
+check('none of those lists is taken for an attack', injectionLog() === 0 && (int) scalar("SELECT COUNT(*) FROM pkg_firewall WHERE ip = '127.0.0.1'") === 0, (string) scalar("SELECT GROUP_CONCAT(CONCAT(id_user, ': ', LEFT(description, 200)) SEPARATOR ' | ') FROM pkg_log WHERE description LIKE '%SQL inject%'"));
+
+// A request that carries a subquery of its own is still refused.
+$attack = $limited->get('campaign/read', ['page' => 1, 'start' => 0, 'limit' => 25, 'filter' => json_encode([['type' => 'string', 'comparison' => 'eq', 'field' => 'name', 'value' => "x' OR id IN (SELECT id FROM pkg_user)"]])]);
+check('a filter from the request with a subquery is still refused', empty($attack['json']['rows']) && injectionLog() === 1, substr($attack['body'], 0, 200) . ' log=' . injectionLog());
+run("DELETE FROM pkg_log WHERE description LIKE '%SQL inject%'");
+
+// Saving by id.
+fixtures();
+$name = function ($table, $id) { return (string) scalar("SELECT name FROM $table WHERE id = :id", [':id' => $id]); };
+$limited->post('campaign/save', ['rows' => json_encode(['id' => 72, 'name' => 'taken'])]);
+check('the limited administrator cannot change a campaign of another group', $name('pkg_campaign', 72) === 'camp72', $name('pkg_campaign', 72));
+$limited->post('campaign/save', ['rows' => json_encode(['id' => 71, 'id_user' => 52])]);
+check('nor hand one of its campaigns to a client of another group', (int) scalar('SELECT id_user FROM pkg_campaign WHERE id = 71') === 51);
+$limited->post('campaign/save', ['rows' => json_encode(['id' => 0, 'id_user' => 52, 'name' => 'planted', 'status' => 1])]);
+check('nor create a campaign for a client of another group', (int) scalar("SELECT COUNT(*) FROM pkg_campaign WHERE id_user = 52") === 1);
+$saved = $limited->post('campaign/save', ['rows' => json_encode(['id' => 71, 'name' => 'mine71'])]);
+check('the limited administrator can change a campaign of its own clients', $name('pkg_campaign', 71) === 'mine71', substr($saved['body'], 0, 200));
+$saved = $full->post('campaign/save', ['rows' => json_encode(['id' => 72, 'name' => 'by-full-admin'])]);
+check('the full administrator can change the campaign of any client', $name('pkg_campaign', 72) === 'by-full-admin', substr($saved['body'], 0, 200));
+
+// The phonebooks of a campaign are the numbers it dials.
+$books = function ($idCampaign) {
+    return array_map('intval', db()->createCommand('SELECT id_phonebook FROM pkg_campaign_phonebook WHERE id_campaign = :c ORDER BY id_phonebook')->queryColumn([':c' => $idCampaign]));
+};
+$limited->post('campaign/save', ['rows' => json_encode(['id' => 71, 'id_phonebook' => [61, 62]])]);
+check('the limited administrator cannot make a campaign dial a phonebook of another group', $books(71) == [61], json_encode($books(71)));
+run('DELETE FROM pkg_campaign_phonebook WHERE id_campaign = 71 AND id_phonebook != 61');
+// The client group of script/database.sql has no campaign module; this client gets it for these checks.
+run("INSERT INTO pkg_group_module (id_group, id_module, action, show_menu, createShortCut, createQuickStart) SELECT 3, id, 'crud', 1, 0, 0 FROM pkg_module WHERE module = 'campaign'");
+$dialer = new Panel($base);
+$dialer->login('clienta', PASSWORD);
+$saved = $dialer->post('campaign/save', ['rows' => json_encode(['id' => 71, 'frequency' => 0, 'status' => 1, 'id_phonebook' => [61, 62]])]);
+check('nor can a client make its campaign dial the phonebook of another client', $books(71) == [61], json_encode($books(71)) . ' ' . substr($saved['body'], 0, 200));
+insert('pkg_phonebook', ['id' => 63, 'id_user' => 51, 'name' => 'pb63', 'status' => 1]);
+$saved = $limited->post('campaign/save', ['rows' => json_encode(['id' => 71, 'id_phonebook' => [61, 63]])]);
+check('the limited administrator can give a campaign another phonebook of its clients', $books(71) == [61, 63], substr($saved['body'], 0, 300));
+$saved = $dialer->post('campaign/save', ['rows' => json_encode(['id' => 71, 'frequency' => 0, 'status' => 1, 'id_phonebook' => [63]])]);
+check('and a client can choose among its own phonebooks', $books(71) == [63], substr($saved['body'], 0, 300));
+run("DELETE gm FROM pkg_group_module gm JOIN pkg_module m ON m.id = gm.id_module WHERE gm.id_group = 3 AND m.module = 'campaign'");
+
+$limited->post('phoneBook/save', ['rows' => json_encode(['id' => 62, 'name' => 'taken'])]);
+check('the limited administrator cannot change a phonebook of another group', $name('pkg_phonebook', 62) === 'pb62', $name('pkg_phonebook', 62));
+$limited->post('phoneNumber/save', ['rows' => json_encode(['id' => 602, 'name' => 'taken'])]);
+check('nor a phone number of another group', (string) scalar('SELECT name FROM pkg_phonenumber WHERE id = 602') !== 'taken');
+$limited->post('phoneNumber/save', ['rows' => json_encode(['id' => 601, 'id_phonebook' => 62])]);
+check('nor move one of its numbers into a phonebook of another group', (int) scalar('SELECT id_phonebook FROM pkg_phonenumber WHERE id = 601') === 61);
+$limited->post('phoneNumber/save', ['rows' => json_encode(['id' => 0, 'id_phonebook' => 62, 'number' => '573002220099'])]);
+check('nor add a number to a phonebook of another group', (int) scalar('SELECT COUNT(*) FROM pkg_phonenumber WHERE id_phonebook = 62') === 1);
+$saved = $limited->post('phoneNumber/save', ['rows' => json_encode(['id' => 601, 'name' => 'mine'])]);
+check('the limited administrator can change a phone number of its own clients', (string) scalar('SELECT name FROM pkg_phonenumber WHERE id = 601') === 'mine', substr($saved['body'], 0, 200));
+
+// Saving several records at once, by ids and by filter.
+fixtures();
+$limited->post('phoneNumber/save', ['rows' => json_encode(['id' => [601, 602], 'city' => 'bulk'])]);
+check('a change of several numbers that includes one of another group changes none', (int) scalar("SELECT COUNT(*) FROM pkg_phonenumber WHERE city = 'bulk'") === 0);
+$bulk = $limited->post('phoneNumber/save', ['rows' => json_encode(['city' => 'filtered']), 'filter' => json_encode([['type' => 'string', 'comparison' => 'st', 'field' => 'number', 'value' => '5730']])]);
+check('a change by filter reaches only the numbers of its clients', (string) scalar('SELECT city FROM pkg_phonenumber WHERE id = 602') !== 'filtered' && (string) scalar('SELECT city FROM pkg_phonenumber WHERE id = 601') === 'filtered', scalar('SELECT city FROM pkg_phonenumber WHERE id = 601') . '/' . scalar('SELECT city FROM pkg_phonenumber WHERE id = 602') . ' ' . substr($bulk['body'], 0, 300));
+
+// Deleting.
+fixtures();
+$exists = function ($table, $id) { return (int) scalar("SELECT COUNT(*) FROM $table WHERE id = :id", [':id' => $id]) === 1; };
+$limited->post('phoneNumber/destroy', ['rows' => json_encode(['id' => 602])]);
+check('the limited administrator cannot delete a phone number of another group', $exists('pkg_phonenumber', 602));
+$limited->post('phoneNumber/destroy', ['rows' => json_encode([['id' => 601], ['id' => 602]])]);
+check('nor delete it together with one of its own', $exists('pkg_phonenumber', 602) && $exists('pkg_phonenumber', 601));
+$limited->post('phoneNumber/destroy', ['filter' => json_encode([['type' => 'string', 'comparison' => 'st', 'field' => 'number', 'value' => '5730']])]);
+check('a delete by filter does not reach the numbers of another group', $exists('pkg_phonenumber', 602));
+check('and does delete the numbers of its own clients', ! $exists('pkg_phonenumber', 601));
+$limited->post('campaign/destroy', ['rows' => json_encode(['id' => 72])]);
+check('the limited administrator cannot delete a campaign of another group', $exists('pkg_campaign', 72));
+$limited->post('phoneBook/destroy', ['rows' => json_encode(['id' => 62])]);
+check('nor a phonebook of another group', $exists('pkg_phonebook', 62));
+
+fixtures();
+$limited->post('phoneNumber/destroy', ['rows' => json_encode(['id' => 601])]);
+check('the limited administrator can delete a phone number of its own clients', ! $exists('pkg_phonenumber', 601));
+$full->post('phoneNumber/destroy', ['rows' => json_encode(['id' => 602])]);
+check('the full administrator can delete the phone number of any client', ! $exists('pkg_phonenumber', 602));
+
+// Users.
+fixtures();
+$limited->post('user/save', ['rows' => json_encode(['id' => 52, 'lastname' => 'taken'])]);
+check('the limited administrator cannot change a user of another group', (string) scalar('SELECT lastname FROM pkg_user WHERE id = 52') !== 'taken');
+$limited->post('user/save', ['rows' => json_encode(['id' => 51, 'id_group' => 1])]);
+check('nor make one of its clients an administrator', (int) scalar('SELECT id_group FROM pkg_user WHERE id = 51') === 3);
+$limited->post('user/save', ['rows' => json_encode(['id' => 50, 'id_group' => 1])]);
+check('nor move itself to the full administrators', (int) scalar('SELECT id_group FROM pkg_user WHERE id = 50') === 10);
+$newUser = function ($username, $idGroup) {
+    return ['rows' => json_encode(['id' => 0, 'username' => $username, 'password' => 'Planted-pass-1', 'id_group' => $idGroup, 'active' => 1, 'callingcard_pin' => 100000 + $idGroup * 7])];
+};
+$limited->post('user/save', $newUser('planted', 1));
+$limited->post('user/save', $newUser('planted2', 11));
+check('nor create a user outside its groups', (int) scalar("SELECT COUNT(*) FROM pkg_user WHERE username LIKE 'planted%'") === 0);
+$saved = $limited->post('user/save', $newUser('newclient', 3));
+check('the limited administrator can create a user in its own groups', (int) scalar("SELECT COUNT(*) FROM pkg_user WHERE username = 'newclient' AND id_group = 3") === 1, substr($saved['body'], 0, 300));
+$limited->post('user/destroy', ['rows' => json_encode(['id' => 52])]);
+check('nor delete a user of another group', $exists('pkg_user', 52));
+$saved = $limited->post('user/save', ['rows' => json_encode(['id' => 51, 'lastname' => 'mine'])]);
+check('the limited administrator can change a user of its own groups', (string) scalar('SELECT lastname FROM pkg_user WHERE id = 51') === 'mine', substr($saved['body'], 0, 300));
+
+// The same limits for a session that never loaded the panel menu.
+fixtures();
+$direct = new Panel($base);
+$direct->login('ladmin', PASSWORD, false);
+$own = $direct->column('campaign/read', 'id');
+check('a session that never loaded the menu lists no campaign of another group', ! in_array(72, $own), json_encode($own));
+$direct->post('campaign/save', ['rows' => json_encode(['id' => 72, 'name' => 'taken'])]);
+$direct->post('phoneNumber/destroy', ['rows' => json_encode(['id' => 602])]);
+check('and cannot change or delete what belongs to another group', $name('pkg_campaign', 72) === 'camp72' && $exists('pkg_phonenumber', 602));
+
+// ---------------------------------------------------------------------------
 // Manual reprocess of phone numbers
 // ---------------------------------------------------------------------------
 $byPhonebook = function ($idPhonebook) {
@@ -454,6 +639,12 @@ array_map('unlink', $recordingLeftovers());
 // The uniqueid of client A's call is the beginning of the uniqueid of client B's call.
 addCall(901, 51, '1700000000.5', '573001110001');
 addCall(902, 52, '1700000000.50', '573002220002');
+run('ANALYZE TABLE pkg_cdr');
+$calls = $limited->get('call/read', ['page' => 1, 'start' => 0, 'limit' => 25]);
+check('the limited administrator lists only the calls of its clients', array_column($calls['json']['rows'] ?? [], 'id') == [901], substr($calls['body'], 0, 200));
+check('and the total of that list counts only those calls', (int) ($calls['json']['count'] ?? -1) === 1, json_encode($calls['json']['count'] ?? null));
+$calls = $full->get('call/read', ['page' => 1, 'start' => 0, 'limit' => 25]);
+check('the full administrator lists the calls of every client', count($calls['json']['rows'] ?? []) === 2, substr($calls['body'], 0, 200));
 addRecording('clientb', 'sip-573002220002.1700000000.50.gsm', 'AUDIO-OF-CLIENT-B');
 
 $download = $full->get('call/downloadRecord', ['id' => 901]);

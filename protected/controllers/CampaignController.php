@@ -65,6 +65,20 @@ class CampaignController extends Controller
             exit;
         }
 
+        // The phonebooks of a campaign are the numbers it dials: a client may only choose its own, and an
+        // administrator limited to some groups only those of its clients.
+        if (isset($values['id_phonebook']) && (Yii::app()->session['isClient'] || CampaignAccess::limitedAdminGroup() !== null)) {
+            foreach ((array) $values['id_phonebook'] as $idPhonebook) {
+                $owner = is_scalar($idPhonebook)
+                    ? Yii::app()->db->createCommand('SELECT id_user FROM pkg_phonebook WHERE id = :id')
+                        ->bindValue(':id', (int) $idPhonebook, PDO::PARAM_INT)->queryScalar()
+                    : false;
+                if (! CampaignAccess::canAccessOwner($owner)) {
+                    $this->sendError('Invalid or unauthorized record.', [], 403);
+                }
+            }
+        }
+
         if (Yii::app()->session['isClient']) {
             $values['id_plan'] = Yii::app()->session['id_plan'];
 
