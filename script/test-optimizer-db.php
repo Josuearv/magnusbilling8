@@ -221,6 +221,34 @@ check('auto-reprocess reactivates an eligible number', numberStatus(101) === 1, 
 check('auto-reprocess leaves a restricted number alone', numberStatus(102) === 2, 'status=' . numberStatus(102));
 check('auto-reprocess leaves a number with exhausted quota alone', numberStatus(103) === 2, 'status=' . numberStatus(103));
 
+// With the daily limits enforced, a list that ran out starts again with everything already dialed:
+// answered (3) and answering machine (5) too, never the disabled (0) or blocked (4) numbers.
+resetData();
+addPhonebook(10, 1);
+addPhonebook(11, 1);
+addPhonebook(12, 1);
+addCampaign(20, 1, [10], ['auto_reprocess' => 1]);
+addOptimizerConfig(20, 'ACTIVE', ['max_daily_attempts' => 3]);
+addCampaign(21, 1, [11], ['auto_reprocess' => 1]);
+addCampaign(22, 1, [12], ['auto_reprocess' => 1]);
+addOptimizerConfig(22, 'ACTIVE', ['max_daily_attempts' => 3]);
+foreach ([0, 2, 3, 4, 5] as $status) {
+    addNumber(110 + $status, 10, '57300111011' . $status, $status);
+    addNumber(120 + $status, 11, '57300111012' . $status, $status);
+}
+addNumber(118, 10, '573001110118', 3);
+run("INSERT INTO pkg_campaign_optimizer_daily (id_user_owner, canonical_number, local_date, reserved_count, initiated_count) VALUES (1, '573001110118', CURDATE(), 0, 3)");
+addNumber(131, 12, '573001110131', 1);
+addNumber(133, 12, '573001110133', 3);
+runCommand('PhoneBooksReprocess');
+$statuses = function (array $ids) {
+    return implode(',', array_map('numberStatus', $ids));
+};
+check('a finished list with daily limits starts again with every dialed number', $statuses([110, 112, 113, 114, 115]) === '0,1,1,4,1', $statuses([110, 112, 113, 114, 115]));
+check('but not with a number that used up its calls of today', numberStatus(118) === 3, 'status=' . numberStatus(118));
+check('without daily limits only the pending numbers come back', $statuses([120, 122, 123, 124, 125]) === '0,1,3,4,5', $statuses([120, 122, 123, 124, 125]));
+check('a list that still has active numbers does not start again', numberStatus(133) === 3, 'status=' . numberStatus(133));
+
 // ---------------------------------------------------------------------------
 // Manual "Reprocess" scope
 // ---------------------------------------------------------------------------

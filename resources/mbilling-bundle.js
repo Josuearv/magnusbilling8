@@ -7260,7 +7260,8 @@ Ext.define('Ext.ux.app.ViewController', {
                     idProperty = records.length && records[0].idProperty,
                     filters = me.list.filters.getFilterData();
                 if (destroyType === 'all') {
-                    Ext.apply(filters, me.store.defaultFilter);
+                    // Both the column filters and the search box limit what is listed, so both limit the delete.
+                    filters = filters.concat(me.store.defaultFilter || []);
                     filters = Ext.encode(filters);
                     Ext.Ajax.request({
                         url: me.store.getProxy().api.destroy,
@@ -10142,7 +10143,8 @@ Ext.define('MBilling.view.phoneNumber.Controller', {
     reprocessar: function(btn) {
         var me = this,
             store = me.list.getStore(),
-            filterData = me.list.filters.getFilterData(),
+            // The numbers listed are the ones that match the column filters and the search box together.
+            filterData = me.list.filters.getFilterData().concat(store.defaultFilter || []),
             filter = filterData.length ? Ext.encode(filterData) : (store.proxy.extraParams.filter || '');
         Ext.Msg.confirm(t('Confirm'), t('Are you sure you want to reprocess and reactivate the numbers?'), function(btnYes) {
             if (btnYes === 'yes') {
@@ -83530,3 +83532,2996 @@ Ext.define('Ext.ux.desktop.StartMenu', {
     }
 }); // StartMenu
 
+
+;
+/* Source: classic/src/overrides/chart/Legend.js */
+Ext.define('Overrides.chart.Legend', {
+    override: 'Ext.chart.Legend',
+    config: {
+        tpl: ['<div class="', Ext.baseCSSPrefix, 'legend-container">', '<tpl for=".">', '<div class="', Ext.baseCSSPrefix, 'legend-item">', '<span ', 'class="', Ext.baseCSSPrefix, 'legend-item-marker {[ values.disabled ? Ext.baseCSSPrefix + \'legend-inactive\' : \'\' ]}" ', 'style="background:{mark};">', '</span>{[this.owner.renderer(values.name)]}', '</div>', '</tpl>', '</div>'],
+        nodeContainerSelector: 'div.' + Ext.baseCSSPrefix + 'legend-container',
+        itemSelector: 'div.' + Ext.baseCSSPrefix + 'legend-item',
+        docked: 'bottom'
+    },
+    renderer: function(value) {
+        return value;
+    }
+});
+
+;
+/* Source: classic/src/overrides/dashboard/Panel.js */
+Ext.define('Overrides.dashboard.Panel', {
+    override: 'Ext.dashboard.Panel',
+    glyph: icons.file3,
+    height: 300,
+    defaults: {
+        allowCreate: false,
+        allowUpdate: false,
+        allowDelete: false,
+        allowPrint: false,
+        buttonCsv: false,
+        buttonImportCsv: false,
+        buttonCleanFilter: false,
+        fieldSearch: ''
+    },
+    initComponent: function() {
+        var me = this;
+        me.tools = me.tools || [{
+            type: 'maximize',
+            scope: me,
+            handler: function(e, el, owner) {
+                var me = this,
+                    winMaximize = me.getWindowMaximize(),
+                    item = me.items.first().cloneConfig();
+                Ext.suspendLayouts();
+                itemAdd = winMaximize.add(item);
+                winMaximize.setTitle(me.title);
+                me.glyph && winMaximize.setGlyph(me.glyph);
+                me.iconCls && winMaximize.setIconCls(me.iconCls);
+                Ext.resumeLayouts(true);
+                winMaximize.show();
+            }
+        }];
+        me.callParent(arguments);
+    },
+    getWindowMaximize: function() {
+        var me = this;
+        me.windowMaximize = me.windowMaximize || Ext.widget('window', {
+            closeAction: 'hide',
+            layout: 'fit',
+            baseCls: 'x-panel',
+            maximized: true,
+            closable: false,
+            border: false,
+            tools: [{
+                type: 'restore',
+                scope: me,
+                handler: function() {
+                    me.windowMaximize.close();
+                }
+            }],
+            listeners: {
+                scope: me,
+                hide: function() {
+                    Ext.suspendLayouts();
+                    me.windowMaximize.removeAll(false);
+                    Ext.resumeLayouts(true);
+                }
+            }
+        });
+        return me.windowMaximize;
+    }
+});
+
+;
+/* Source: classic/src/overrides/data/Store.js */
+Ext.define('Overrides.data.Store', {
+    override: 'Ext.data.Store',
+    remoteSort: true,
+    defaultFilter: []
+});
+
+;
+/* Source: classic/src/overrides/form/field/Base.js */
+Ext.define('Overrides.form.field.Base', {
+    override: 'Ext.form.field.Base',
+    upperCaseValue: false,
+    lowerCaseValue: false,
+    initComponent: function() {
+        var me = this;
+        if (me.upperCaseValue || me.lowerCaseValue) {
+            me.fieldStyle = me.fieldStyle || (me.lowerCaseValue ? 'text-transform: lowercase' : 'text-transform: uppercase');
+        }
+        me.callParent(arguments);
+    },
+    getValue: function() {
+        var me = this,
+            value = me.callParent(arguments);
+        me.value = Ext.isString(value) && (me.upperCaseValue || me.lowerCaseValue) ? value[me.upperCaseValue ? 'toUpperCase' : 'toLowerCase']() : me.value;
+        value = me.value;
+        return value;
+    },
+    getRawValue: function() {
+        var me = this,
+            rawValue = me.callParent(arguments);
+        me.rawValue = Ext.isString(rawValue) && (me.upperCaseValue || me.lowerCaseValue) ? rawValue[me.upperCaseValue ? 'toUpperCase' : 'toLowerCase']() : me.rawValue;
+        rawValue = me.rawValue;
+        return rawValue;
+    }
+});
+
+;
+/* Source: classic/src/overrides/form/field/Checkbox.js */
+Ext.define('Overrides.form.field.Checkbox', {
+    override: 'Ext.form.field.Checkbox'
+});
+
+;
+/* Source: classic/src/overrides/form/field/ComboBox.js */
+Ext.define('Overrides.form.field.ComboBox', {
+    override: 'Ext.form.field.ComboBox',
+    queryMode: 'local',
+    minCharFilter: 0,
+    filterMode: 'local',
+    triggerAction: 'all',
+    forceSelection: true,
+    extraValues: [],
+    initComponent: function() {
+        var me = this;
+        if (me.filterMode === 'remote') {
+            me.hideTrigger = true;
+        }
+        me.store = Ext.isString(me.store) ? Ext.create('MBilling.store.' + me.store) : me.store;
+        me.on('render', me.loadStore, me);
+        me.on('keyup', me.filterStore, me);
+        me.callParent(arguments);
+    },
+    loadStore: function(combo) {
+        var me = this,
+            store = combo.store,
+            record;
+        if (combo.filterMode === 'local') {
+            store.load({
+                callback: function() {
+                    if (me.extraValues.length) {
+                        store.insert(0, me.extraValues);
+                    }
+                }
+            });
+        } else {
+            me.deferredLoad = Ext.create('Ext.util.DelayedTask', function() {
+                store.load({
+                    scope: me,
+                    callback: function() {
+                        combo.getValue() ? me.expand() : combo.collapse();
+                    }
+                });
+                delete store.proxy.extraParams.filter;
+                me.deferredLoad.cancel();
+            }, me);
+            me.up('form').on('edit', me.onEditForm, me);
+        }
+    },
+    filterStore: function(combo, evt) {
+        var me = this;
+        valueValid = combo.getValue() && (combo.getValue().length > me.minCharFilter);
+        if (combo.filterMode === 'remote' && evt.getKey() !== evt.UP && evt.getKey() !== evt.DOWN && evt.getKey() !== evt.ENTER && valueValid) {
+            var valueFilter = Ext.encode([{
+                type: 'string',
+                value: combo.getValue(),
+                field: combo.displayField
+            }]);
+            combo.store.proxy.extraParams.filter = valueFilter;
+            me.deferredLoad.delay(2000, null, [{
+                filter: valueFilter
+            }]);
+        }
+    },
+    onEditForm: function(form) {
+        var me = this,
+            value = form.getRecord().get(me.name),
+            filter = Ext.encode([{
+                type: 'list',
+                value: [value],
+                field: me.valueField
+            }]);
+        me.store.load({
+            params: {
+                filter: filter
+            },
+            scope: me,
+            callback: function(record) {
+                me.store.removeAll();
+                me.store.add(record);
+                me.setValue(value);
+            }
+        });
+    }
+});
+
+;
+/* Source: classic/src/overrides/form/field/Date.js */
+Ext.define('Overrides.form.field.Date', {
+    override: 'Ext.form.field.Date',
+    submitFormat: 'Y-m-d'
+});
+
+;
+/* Source: classic/src/overrides/form/field/Number.js */
+Ext.define('Overrides.form.field.Number', {
+    override: 'Ext.form.field.Number',
+    allowDecimals: false,
+    minValue: 0,
+    maxLength: 11
+});
+
+;
+/* Source: classic/src/overrides/form/field/Tag.js */
+/** * Overrides.form.field.Tag
+ */
+Ext.define('Overrides.form.field.Tag', {
+    override: 'Ext.form.field.Tag',
+    // OVERRIDE - EXTJS-14530 - (Actual fix in 5.0.2)
+    setValue: function(value, doSelect, skipLoad) {
+        var me = this,
+            valueStore = me.valueStore,
+            valueField = me.valueField,
+            unknownValues = [],
+            record, len, i, valueRecord, cls;
+        if (Ext.isEmpty(value)) {
+            value = null;
+        }
+        if (Ext.isString(value) && me.multiSelect) {
+            value = value.split(me.delimiter);
+        }
+        value = Ext.Array.from(value, true);
+        for (i = 0, len = value.length; i < len; i++) {
+            record = value[i];
+            if (!record || !record.isModel) {
+                valueRecord = valueStore.findExact(valueField, record);
+                if (valueRecord >= 0) {
+                    value[i] = valueStore.getAt(valueRecord);
+                } else {
+                    valueRecord = me.findRecord(valueField, record);
+                    if (!valueRecord) {
+                        if (me.forceSelection) {
+                            unknownValues.push(record);
+                        } else {
+                            valueRecord = {};
+                            valueRecord[me.valueField] = record;
+                            valueRecord[me.displayField] = record;
+                            cls = me.valueStore.getModel();
+                            valueRecord = new cls(valueRecord);
+                        }
+                    }
+                    if (valueRecord) {
+                        // OVERRIDE
+                        // value[i] = valueRecord;
+                        if (valueRecord instanceof Ext.util.Collection) {
+                            value[i] = valueRecord.getAt(0);
+                        } else {
+                            value[i] = valueRecord;
+                        }
+                    }
+                }
+            }
+        }
+        if ((skipLoad !== true) && (unknownValues.length > 0) && (me.queryMode === 'remote')) {
+            var params = {};
+            params[me.valueParam || me.valueField] = unknownValues.join(me.delimiter);
+            me.store.load({
+                params: params,
+                callback: function() {
+                    if (me.itemList) {
+                        me.itemList.unmask();
+                    }
+                    me.setValue(value, doSelect, true);
+                    me.autoSize();
+                    me.lastQuery = false;
+                }
+            });
+            return false;
+        }
+        // For single-select boxes, use the last good (formal record) value if possible
+        if (!me.multiSelect && (value.length > 0)) {
+            for (i = value.length - 1; i >= 0; i--) {
+                if (value[i].isModel) {
+                    value = value[i];
+                    break;
+                }
+            }
+            if (Ext.isArray(value)) {
+                value = value[value.length - 1];
+            }
+        }
+        return me.callParent([value, doSelect]);
+    }
+});
+
+;
+/* Source: classic/src/overrides/form/field/VTypes.js */
+Ext.define('Overrides.form.field.VTypes', {
+    override: 'Ext.form.field.VTypes',
+    comparePasswordText: t('Passwords not match'),
+    comparePassword: function (value, field) {
+        var password = field.up('form').down('field[password=true]').getValue();
+        return (value === password);
+    },
+    // custom Vtype for vtype:'IPAddress'
+    numberfield: function (v) {
+        return /^\d{6}$/.test(v);
+    },
+    // custom Vtype for vtype:'IPAddress'
+    IPAddress: function (v) {
+        return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v);
+    },
+    IPAddressText: 'Must be a numeric IP address',
+    IPAddressMask: /[\d\.]/i,
+
+    IPOrCIDR: function (v) {
+        // Matches plain IP
+        var ipRegex = /^(\d{1,3}\.){3}\d{1,3}$/;
+
+        // Matches IP/CIDR, like 192.168.1.0/24
+        var cidrRegex = /^(\d{1,3}\.){3}\d{1,3}\/([0-9]|[1-2][0-9]|3[0-2])$/;
+
+        if (ipRegex.test(v)) {
+            return true;
+        }
+
+        if (cidrRegex.test(v)) {
+            // Additionally validate that each octet is <= 255
+            var ipPart = v.split('/')[0];
+            var parts = ipPart.split('.');
+            return parts.every(function (part) {
+                var num = parseInt(part, 10);
+                return num >= 0 && num <= 255;
+            });
+        }
+
+        return false;
+    },
+    IPOrCIDRText: 'Must be a valid IP address or IP/mask in CIDR format (e.g., 192.168.0.1 or 192.168.0.0/24)'
+
+});
+
+;
+/* Source: classic/src/overrides/form/trigger/Trigger.js */
+Ext.define('Overrides.form.trigger.Trigger', {
+    override: 'Ext.form.trigger.Trigger',
+	clickOnReadOnly: false,
+
+	onClick: function() {
+        var me = this,
+            args = arguments,
+            e = me.clickRepeater ? args[1] : args[0],
+            handler = me.handler,
+            field = me.field;
+
+        if (handler && (!field.readOnly || me.clickOnReadOnly) && me.isFieldEnabled()) {
+            Ext.callback(me.handler, me.scope, [field, me, e], 0, field);
+        }
+    }
+});
+
+;
+/* Source: classic/src/overrides/grid/RowEditor.js */
+Ext.define('Overrides.grid.RowEditor', {
+    override: 'Ext.grid.RowEditor',
+    saveBtnText: t('Update'),
+    cancelBtnText: t('Cancel'),
+    errorsText: t('Errors'),
+    dirtyText: t('You need to commit or cancel your changes')
+});
+
+;
+/* Source: classic/src/overrides/grid/column/Boolean.js */
+Ext.define('Overrides.grid.column.Boolean', {
+    override: 'Ext.grid.column.Boolean',
+    trueText: t('Yes'),
+    falseText: t('No')
+});
+
+;
+/* Source: classic/src/overrides/grid/column/Date.js */
+Ext.define('Overrides.grid.column.Date', {
+    override: 'Ext.grid.column.Date',
+    format: t('m/d/Y')
+});
+
+;
+/* Source: classic/src/overrides/grid/column/Number.js */
+Ext.define('Overrides.grid.column.Number', {
+    override: 'Ext.grid.column.Number',
+    decimalPrecision: 2,
+    initComponent: function() {
+        var me = this,
+            i = 0,
+            decimalPrecision = '',
+            charFormat = t('.') === ',' ? '/i' : '';
+        for (; i < me.decimalPrecision; i++) {
+            decimalPrecision += '0';
+        }
+        me.format = me.formatNumber || '0' + t(',') + '000' + t('.') + decimalPrecision + charFormat;
+        me.callParent(arguments);
+    },
+    defaultRenderer: function(value) {
+        var format = Ext.util.Format;
+        format.thousandSeparator = t(',');
+        format.decimalSeparator = t('.');
+        return format.number(value, this.format);
+    }
+});
+
+;
+/* Source: classic/src/overrides/grid/column/Template.js */
+Ext.define('Overrides.grid.column.Template', {
+    override: 'Ext.grid.column.Template',
+    defaultRenderer: function(value, meta, record) {
+        if (Ext.isEmpty(value)) {
+            return '';
+        }
+        return this.callParent(arguments);
+    }
+});
+
+;
+/* Source: classic/src/overrides/grid/feature/Grouping.js */
+Ext.define('Overrides.grid.feature.Grouping', {
+    override: 'Ext.grid.feature.Grouping',
+    groupHeaderTpl: '{columnName}: {renderedGroupValue}',
+    groupByText: t('Group by this column'),
+    showGroupsText: t('Show in groups'),
+    setupRowData: function(record, idx, rowValues) {
+        var me = this,
+            recordIndex = rowValues.recordIndex,
+            data = me.refreshData,
+            groupInfo = me.groupInfo,
+            header = data.header,
+            groupField = data.groupField,
+            store = me.view.getStore(),
+            dataSource = me.view.dataSource,
+            grouper, groupName, prev, next, items;
+        rowValues.isCollapsedGroup = false;
+        rowValues.summaryRecord = rowValues.groupHeaderCls = null;
+        if (data.doGrouping) {
+            grouper = store.getGrouper();
+            // This is a placeholder record which represents a whole collapsed group
+            // It is a special case.
+            if (record.isCollapsedPlaceholder) {
+                groupName = record.group.getGroupKey();
+                items = record.group.items;
+                rowValues.isFirstRow = rowValues.isLastRow = true;
+                rowValues.groupHeaderCls = me.hdCollapsedCls;
+                rowValues.isCollapsedGroup = rowValues.needsWrap = true;
+                rowValues.groupName = groupName;
+                rowValues.groupInfo = groupInfo;
+                groupInfo.groupField = groupField;
+                groupInfo.name = groupName;
+                groupInfo.groupValue = items[0].get(groupField);
+                groupInfo.columnName = header ? header.text : groupField;
+                rowValues.collapsibleCls = me.collapsible ? me.collapsibleCls : me.hdNotCollapsibleCls;
+                groupInfo.rows = groupInfo.children = items;
+                if (me.showSummaryRow) {
+                    rowValues.summaryRecord = data.summaryData[groupName];
+                }
+                return;
+            }
+            groupName = grouper.getGroupString(record);
+            // If caused by an update event on the first or last records of a group fired by a GroupStore, the record's group will be attached.
+            if (record.group) {
+                items = record.group.items;
+                rowValues.isFirstRow = record === items[0];
+                rowValues.isLastRow = record === items[items.length - 1];
+            } else {
+                // See if the current record is the last in the group
+                rowValues.isFirstRow = recordIndex === 0;
+                if (!rowValues.isFirstRow) {
+                    prev = store.getAt(recordIndex - 1);
+                    // If the previous row is of a different group, then we're at the first for a new group
+                    if (prev) {
+                        // Must use Model's comparison because Date objects are never equal
+                        rowValues.isFirstRow = !prev.isEqual(grouper.getGroupString(prev), groupName);
+                    }
+                }
+                // See if the current record is the last in the group
+                rowValues.isLastRow = recordIndex == (store.isBufferedStore ? store.getTotalCount() : store.getCount()) - 1;
+                if (!rowValues.isLastRow) {
+                    next = store.getAt(recordIndex + 1);
+                    if (next) {
+                        // Must use Model's comparison because Date objects are never equal
+                        rowValues.isLastRow = !next.isEqual(grouper.getGroupString(next), groupName);
+                    }
+                }
+            }
+            if (rowValues.isFirstRow) {
+                groupInfo.groupField = groupField;
+                groupInfo.name = groupName;
+                groupInfo.groupValue = record.get(groupField);
+                groupInfo.columnName = header ? header.text : groupField;
+                groupInfo.renderedGroupValue = header && header.renderer ? Ext.bind(header.renderer, header.scope || header, [groupName, null, record, idx, null, dataSource, me.view]).call() : groupName; //override
+                rowValues.collapsibleCls = me.collapsible ? me.collapsibleCls : me.hdNotCollapsibleCls;
+                rowValues.groupName = groupName;
+                if (!me.isExpanded(groupName)) {
+                    rowValues.itemClasses.push(me.hdCollapsedCls);
+                    rowValues.isCollapsedGroup = true;
+                }
+                // We only get passed a GroupStore if the store is not buffered
+                if (dataSource.isBufferedStore) {
+                    groupInfo.rows = groupInfo.children = [];
+                } else {
+                    groupInfo.rows = groupInfo.children = me.getRecordGroup(record).items;
+                }
+                rowValues.groupInfo = groupInfo;
+            }
+            if (rowValues.isLastRow) {
+                // Add the group's summary record to the last record in the group
+                if (me.showSummaryRow) {
+                    rowValues.summaryRecord = data.summaryData[groupName];
+                    rowValues.itemClasses.push(Ext.baseCSSPrefix + 'grid-group-last');
+                }
+            }
+            rowValues.needsWrap = (rowValues.isFirstRow || rowValues.summaryRecord);
+        }
+    }
+});
+
+;
+/* Source: classic/src/overrides/tab/Panel.js */
+Ext.define('Overrides.tab.Panel', {
+    override: 'Ext.tab.Panel',
+    activeTab: 0,
+    plain: window.isThemeClassic,
+    defaults: {
+        border: !window.isThemeClassic
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/desktop/App.js */
+Ext.define('Overrides.ux.desktop.App', {
+    override: 'Ext.ux.desktop.App',
+    requires: ['Ext.container.Viewport', 'Ext.ux.desktop.Module'],
+    controller: 'main',
+    textSettings: t('Settings'),
+    textHelp: t('Help'),
+    textLogout: t('Exit'),
+    startButtonText: t('Start'),
+    textAbout: t('About'),
+    textChangePassword: t('Change password'),
+    pathWallpapers: '{0}',
+    pathThemes: 'resources/images/themes/screens/{0}',
+    wallpaperDefault: 'Azul.jpg',
+    themeDefault: 'Azul.jpg',
+    localeDefault: 'pt_BR',
+    wallpaperStretch: true,
+    modules: [],
+    iconsDesktop: [],
+    quickStart: [],
+    modulesMenu: [],
+    macApplications: [],
+    macApplicationMenus: [],
+    macSettingsMenuIndex: null,
+    macApplicationsMode: null,
+    macApplicationsZIndex: 2147483000,
+    iconDefault: 'file3',
+    fieldsShortcut: ['id', 'name', 'glyph', 'color', 'module', 'iconCls', 'tone', 'menuIndex'],
+    init: function () {
+        var me = this,
+            desktopCfg,
+            viewportItems;
+        me.buildModules();
+        me.wallpaperDefault = Ext.String.format(me.pathWallpapers, me.wallpaperDefault);
+        me.themeDefault = Ext.String.format(me.pathThemes, me.themeDefault);
+        if (me.useQuickTips) {
+            Ext.QuickTips.init();
+        }
+        desktopCfg = me.getDesktopConfig();
+        App.desktop = me.desktop = Ext.widget('desktop', desktopCfg);
+        if (window.isMac) {
+            Ext.getBody().addCls('mb-macos');
+            me.desktop.region = 'center';
+            viewportItems = [me.getMacMenuBar(), me.desktop];
+        } else {
+            viewportItems = [me.desktop];
+        }
+        me.viewport = Ext.create('Ext.container.Viewport', {
+            layout: window.isMac ? 'border' : 'fit',
+            controller: me.controller,
+            items: viewportItems
+        });
+        if (window.isMac) {
+            Ext.getWin().on('resize', me.positionMacApplications, me);
+            Ext.getDoc().on('mousedown', me.onMacApplicationsDocumentPointer, me);
+            Ext.getDoc().on('mousemove', me.onMacApplicationsDocumentMove, me);
+        }
+        Ext.getWin().on('beforeunload', me.onUnload, me);
+        me.isReady = true;
+        me.fireEvent('ready', me);
+    },
+    getMacMenuBar: function () {
+        var me = this;
+        return {
+            xtype: 'toolbar',
+            region: 'north',
+            height: 30,
+            cls: 'mb-mac-menubar',
+            items: [{
+                xtype: 'button',
+                cls: 'mb-mac-apple-menu',
+                iconCls: 'x-fa fa-apple',
+                ariaLabel: 'Apple',
+                arrowVisible: false,
+                menuAlign: 'tl-bl',
+                menu: [{
+                    text: t('Settings theme'),
+                    glyph: icons.cog,
+                    handler: 'openSettings',
+                    hidden: !App.user.isAdmin
+                }, {
+                    text: t('Change password'),
+                    iconCls: 'icon-change-password',
+                    handler: 'openChangePassword',
+                    hidden: !App.user.isAdmin
+                }, '-', {
+                    text: me.textLogout,
+                    glyph: icons.exit,
+                    handler: 'logout'
+                }]
+            }, '->', {
+                xtype: 'credit',
+                width: 120
+            }, {
+                xtype: 'locale'
+            }, '-', {
+                xtype: 'trayclock'
+            }]
+        };
+    },
+    showMacApplications: function () {
+        var me = this,
+            view = me.desktop && me.desktop.shortcutsView,
+            directory;
+        this.cancelMacApplicationsHide();
+        if (view) {
+            view.show();
+            if (view.el) {
+                // Ext JS allocates a new z-index range as more floating windows are
+                // opened. Keep the macOS directories outside those ranges so Apps
+                // and Settings are always displayed above every desktop window.
+                view.el.setStyle('z-index', String(me.macApplicationsZIndex));
+            }
+            view.removeCls('mb-mac-applications-dismissed');
+            view.addCls('mb-mac-applications-visible');
+            me.positionMacApplications();
+            if (!view.macApplicationHoverBound) {
+                directory = view.el && view.el.down('.mb-mac-app-directory');
+                if (directory) {
+                    directory.on({
+                        mouseover: me.cancelMacApplicationsHide,
+                        mouseleave: me.scheduleMacApplicationsHide,
+                        scope: me
+                    });
+                    view.macApplicationHoverBound = true;
+                }
+            }
+        }
+    },
+    positionMacApplications: function () {
+        var view = this.desktop && this.desktop.shortcutsView,
+            launcher = this.macApplicationsAnchorEl || Ext.getBody().down('.mb-mac-launcher'),
+            directory,
+            viewBox,
+            launcherBox,
+            directoryWidth,
+            launcherCenter,
+            left,
+            pointerLeft;
+
+        if (!view || !view.rendered || !view.isVisible() || !launcher) {
+            return;
+        }
+        directory = view.el.down('.mb-mac-app-directory');
+        if (!directory) {
+            return;
+        }
+        viewBox = view.el.getBox();
+        launcherBox = launcher.getBox();
+        directoryWidth = directory.getWidth();
+        launcherCenter = launcherBox.x + (launcherBox.width / 2) - viewBox.x;
+        left = Ext.Number.constrain(
+            launcherCenter - (directoryWidth / 2),
+            12,
+            Math.max(viewBox.width - directoryWidth - 12, 12)
+        );
+        pointerLeft = Ext.Number.constrain(launcherCenter - left, 28, directoryWidth - 28);
+        directory.setStyle('left', left + 'px');
+        directory.dom.style.setProperty('--mb-mac-pointer-left', pointerLeft + 'px');
+    },
+    hideMacApplications: function (force) {
+        var view = this.desktop && this.desktop.shortcutsView;
+        this.macApplicationsKeepOpenUntilMove = false;
+        this.macApplicationsAnchorEl = null;
+        this.macApplicationsMode = null;
+        if (view) {
+            view.removeCls('mb-mac-applications-visible');
+            view.addCls('mb-mac-applications-dismissed');
+            if (this.desktop.resetMacApplicationDirectory) {
+                this.desktop.resetMacApplicationDirectory();
+            }
+        }
+    },
+    scheduleMacApplicationsHide: function () {
+        var me = this;
+        if (me.macApplicationsKeepOpenUntilMove) {
+            return;
+        }
+        if (!me.macApplicationsHideTask) {
+            me.macApplicationsHideTask = Ext.create('Ext.util.DelayedTask', function () {
+                me.hideMacApplications(false);
+            });
+        }
+        me.macApplicationsHideTask.delay(450);
+    },
+    cancelMacApplicationsHide: function () {
+        if (this.macApplicationsHideTask) {
+            this.macApplicationsHideTask.cancel();
+        }
+    },
+    showMacApplicationsRoot: function (button, event, keepOpenUntilMove) {
+        this.macApplicationsMode = 'applications';
+        this.macApplicationsKeepOpenUntilMove = keepOpenUntilMove === true;
+        this.macApplicationsClickX = keepOpenUntilMove && event ? event.getX() : null;
+        this.macApplicationsClickY = keepOpenUntilMove && event ? event.getY() : null;
+        this.macApplicationsAnchorEl = button.getEl();
+        if (this.desktop && this.desktop.resetMacApplicationDirectory) {
+            this.desktop.resetMacApplicationDirectory();
+        }
+        this.showMacApplications();
+    },
+    showMacApplicationsFromClick: function (button, event) {
+        this.showMacApplicationsRoot(button, event, true);
+    },
+    showMacApplicationsFromHover: function (button, event) {
+        this.showMacApplicationsRoot(button, event, false);
+    },
+    showMacSettingsFromClick: function (button, event) {
+        this.showMacSettings(button, event, true);
+    },
+    showMacSettingsFromHover: function (button, event) {
+        this.showMacSettings(button, event, false);
+    },
+    showMacSettings: function (button, event, keepOpenUntilMove) {
+        var view = this.desktop && this.desktop.shortcutsView,
+            record;
+        if (this.macApplicationsMode !== 'settings' && this.desktop && this.desktop.resetMacApplicationDirectory) {
+            this.desktop.resetMacApplicationDirectory();
+        }
+        this.macApplicationsMode = 'settings';
+        this.macApplicationsKeepOpenUntilMove = keepOpenUntilMove === true;
+        this.macApplicationsClickX = keepOpenUntilMove && event ? event.getX() : null;
+        this.macApplicationsClickY = keepOpenUntilMove && event ? event.getY() : null;
+        this.macApplicationsAnchorEl = button.getEl();
+        this.showMacApplications();
+        if (view && Ext.isNumber(this.macSettingsMenuIndex)) {
+            record = view.getStore().getAt(this.macSettingsMenuIndex);
+            if (record) {
+                this.desktop.openMacApplication(record);
+                this.macApplicationsKeepOpenUntilMove = keepOpenUntilMove === true;
+            }
+        }
+    },
+    isMacApplicationsTarget: function (target, x, y) {
+        var targetDom = target && (target.dom || target),
+            launcher = Ext.getBody().down('.mb-mac-launcher'),
+            settingsLauncher = Ext.getBody().down('.mb-mac-settings-launcher'),
+            directory = Ext.getBody().down('.mb-mac-app-directory'),
+            isWithinPoint = function (element) {
+                var box;
+                if (!element || !Ext.isNumber(x) || !Ext.isNumber(y)) {
+                    return false;
+                }
+                box = element.getBox();
+                return x >= box.x && x <= box.right && y >= box.y && y <= box.bottom;
+            };
+        return !!(targetDom && (
+            (launcher && launcher.dom.contains(targetDom)) ||
+            (settingsLauncher && settingsLauncher.dom.contains(targetDom)) ||
+            (directory && directory.dom.contains(targetDom)) ||
+            isWithinPoint(launcher) || isWithinPoint(settingsLauncher) || isWithinPoint(directory)
+        ));
+    },
+    onMacApplicationsDocumentPointer: function (event) {
+        var target = Ext.get(event.getTarget());
+        if (!target) {
+            return;
+        }
+        if (this.isMacApplicationsTarget(target, event.getX(), event.getY())) {
+            return;
+        }
+        this.hideMacApplications(true);
+    },
+    onMacApplicationsDocumentMove: function (event) {
+        var view = this.desktop && this.desktop.shortcutsView,
+            target,
+            deltaX,
+            deltaY;
+        if (!view || !view.hasCls('mb-mac-applications-visible')) {
+            return;
+        }
+        target = Ext.get(event.getTarget());
+        if (this.isMacApplicationsTarget(target, event.getX(), event.getY())) {
+            this.cancelMacApplicationsHide();
+        } else {
+            if (this.macApplicationsKeepOpenUntilMove && this.macApplicationsClickX !== null) {
+                deltaX = event.getX() - this.macApplicationsClickX;
+                deltaY = event.getY() - this.macApplicationsClickY;
+                if ((deltaX * deltaX) + (deltaY * deltaY) < 144) {
+                    return;
+                }
+            }
+            this.macApplicationsKeepOpenUntilMove = false;
+            this.scheduleMacApplicationsHide();
+        }
+    },
+    buildModules: function () {
+        var me = this;
+        me.iconsDesktop = [];
+        me.quickStart = [];
+        me.modulesMenu = [];
+        me.macApplications = [];
+        me.macApplicationMenus = [];
+        me.macSettingsMenuIndex = null;
+        me.createMenu();
+    },
+    createMenu: function () {
+        var me = this,
+            objModule,
+            text,
+            iconCls,
+            desktopIconCls,
+            action,
+            hasAction,
+            id,
+            menuConfig;
+        Ext.each(App.user.menu, function (item, index) {
+            text = (item.text.indexOf('t(') !== -1) ? eval(item.text) : item.text;
+            iconCls = item.iconCls || me.iconDefault;
+            desktopIconCls = window.isMac ? me.getMacDockIcon(text, item.module) : iconCls;
+            action = item.action;
+            hasAction = Ext.isDefined(action);
+            if (item.leaf) {
+                id = item.module + 'window';
+                objModule = Ext.clone(Ext.create('Ext.ux.desktop.Module', {
+                    app: me,
+                    id: id,
+                    module: {
+                        title: text,
+                        iconCls: desktopIconCls,
+                        xtype: item.module + 'module',
+                        module: item.module,
+                        titleModule: text,
+                        allowCreate: hasAction ? action.search('c') !== -1 : false,
+                        allowUpdate: hasAction ? action.search('u') !== -1 : false,
+                        allowDelete: hasAction ? action.search('d') !== -1 : false
+                    }
+                }));
+                me.modules.push(objModule);
+                menuConfig = {
+                    text: text,
+                    iconCls: desktopIconCls,
+                    handler: Ext.bind(me.createWindow, me, [objModule])
+                };
+                me.modulesMenu.push(menuConfig);
+                if (item.createShortCut == 1) {
+                    me.iconsDesktop.push({
+                        name: text,
+                        glyph: icons[iconCls],
+                        iconCls: desktopIconCls,
+                        module: id,
+                        color: item.color
+                    });
+                }
+                if (item.createQuickStart == 1) {
+                    me.quickStart.push({
+                        name: text,
+                        iconCls: desktopIconCls,
+                        module: id
+                    });
+                }
+            } else {
+                menuConfig = {
+                    text: text,
+                    iconCls: iconCls,
+                    menu: me.createSubMenu(item.rows)
+                };
+                me.modulesMenu.push(menuConfig);
+            }
+            me.addMacApplication(menuConfig, index);
+        }, me);
+    },
+    addMacApplication: function (item, index) {
+        var me = this,
+            visual = me.getMacApplicationVisual(item.text, index);
+        if (visual.iconCls === 'fa-cogs') {
+            me.macSettingsMenuIndex = index;
+        }
+        me.macApplications.push({
+            id: 'mb-mac-application-' + index,
+            name: item.text,
+            iconCls: visual.iconCls,
+            tone: visual.tone,
+            menuIndex: index
+        });
+        me.macApplicationMenus.push(item.menu ? Ext.clone(item.menu) : [Ext.clone(item)]);
+    },
+    getMacApplicationVisual: function (text, index) {
+        var value = String(text || '').toLowerCase(),
+            iconCls = 'fa-folder-open',
+            tone = 'blue';
+
+        if (/client|cliente|customer|user|usu.rio/.test(value)) {
+            iconCls = 'fa-users';
+            tone = 'blue';
+        } else if (/billing|cobran|factur|pagam/.test(value)) {
+            iconCls = 'fa-credit-card';
+            tone = 'green';
+        } else if (/did|number|n.mero/.test(value)) {
+            iconCls = 'fa-phone';
+            tone = 'cyan';
+        } else if (/rate|tarif|pre.o/.test(value)) {
+            iconCls = 'fa-tags';
+            tone = 'orange';
+        } else if (/report|relat|bericht|rapport/.test(value)) {
+            iconCls = 'fa-bar-chart';
+            tone = 'purple';
+        } else if (/route|rota|routage/.test(value)) {
+            iconCls = 'fa-random';
+            tone = 'indigo';
+        } else if (/setting|config|ajuste/.test(value)) {
+            iconCls = 'fa-cogs';
+            tone = 'gray';
+        } else if (/voice|broadcast|campaign|campa/.test(value)) {
+            iconCls = 'fa-bullhorn';
+            tone = 'red';
+        } else if (/callshop|call shop/.test(value)) {
+            iconCls = 'fa-headphones';
+            tone = 'pink';
+        } else if (/service|servi.o/.test(value)) {
+            iconCls = 'fa-cubes';
+            tone = 'teal';
+        } else {
+            tone = ['blue', 'green', 'cyan', 'orange', 'purple'][index % 5];
+        }
+        return {
+            iconCls: iconCls,
+            tone: tone
+        };
+    },
+    getMacMenuItemVisual: function (text, module, hasChildren, index) {
+        var value = (String(module || '') + ' ' + String(text || '')).toLowerCase(),
+            visual = {
+                iconCls: hasChildren ? 'x-fa fa-folder-open' : 'x-fa fa-th-large',
+                tone: ['blue', 'green', 'cyan', 'orange', 'purple', 'indigo', 'gray', 'red', 'pink', 'teal'][index % 10]
+            };
+
+        if (/restricted number|blocked number|blacklist/.test(value)) {
+            visual.iconCls = 'x-fa fa-ban';
+            visual.tone = 'red';
+        } else if (/fail2ban|firewall|security|blocked|restrict|ban/.test(value)) {
+            visual.iconCls = 'x-fa fa-shield';
+            visual.tone = 'indigo';
+        } else if (/backup|restore|database/.test(value)) {
+            visual.iconCls = 'x-fa fa-database';
+            visual.tone = 'cyan';
+        } else if (/alarm|alert|notification/.test(value)) {
+            visual.iconCls = 'x-fa fa-bell';
+            visual.tone = 'orange';
+        } else if (/smtp|mail server/.test(value)) {
+            visual.iconCls = 'x-fa fa-paper-plane';
+            visual.tone = 'indigo';
+        } else if (/email|e-mail|template mail/.test(value)) {
+            visual.iconCls = 'x-fa fa-envelope';
+            visual.tone = 'orange';
+        } else if (/api|webhook|developer|integration/.test(value)) {
+            visual.iconCls = 'x-fa fa-code';
+            visual.tone = 'gray';
+        } else if (/dashboard|overview|painel/.test(value)) {
+            visual.iconCls = 'x-fa fa-tachometer';
+            visual.tone = 'red';
+        } else if (/report|summary|relat|statistic|chart/.test(value)) {
+            visual.iconCls = 'x-fa fa-bar-chart';
+            visual.tone = 'purple';
+        } else if (/history|log|audit/.test(value)) {
+            visual.iconCls = 'x-fa fa-history';
+            visual.tone = 'purple';
+        } else if (/group.*admin|admin.*group/.test(value)) {
+            visual.iconCls = 'x-fa fa-user-secret';
+            visual.tone = 'blue';
+        } else if (/group|team|grupo/.test(value)) {
+            visual.iconCls = 'x-fa fa-users';
+            visual.tone = 'green';
+        } else if (/caller.?id|identity/.test(value)) {
+            visual.iconCls = 'x-fa fa-user';
+            visual.tone = 'orange';
+        } else if (/callback|call back/.test(value)) {
+            visual.iconCls = 'x-fa fa-reply';
+            visual.tone = 'teal';
+        } else if (/call online|callonline|calls online/.test(value)) {
+            visual.iconCls = 'x-fa fa-phone';
+            visual.tone = 'green';
+        } else if (/sip|iax|phone|number|did/.test(value)) {
+            visual.iconCls = 'x-fa fa-phone-square';
+            visual.tone = 'cyan';
+        } else if (/user|client|customer|usuario|cliente/.test(value)) {
+            visual.iconCls = 'x-fa fa-user';
+            visual.tone = 'blue';
+        } else if (/buy credit|send credit|refill|payment|money/.test(value)) {
+            visual.iconCls = 'x-fa fa-money';
+            visual.tone = 'green';
+        } else if (/billing|invoice|cobran|factur/.test(value)) {
+            visual.iconCls = 'x-fa fa-credit-card';
+            visual.tone = 'green';
+        } else if (/rate|tariff|tarif|price/.test(value)) {
+            visual.iconCls = 'x-fa fa-tags';
+            visual.tone = 'orange';
+        } else if (/route|trunk|provider|gateway/.test(value)) {
+            visual.iconCls = 'x-fa fa-exchange';
+            visual.tone = 'indigo';
+        } else if (/cdr|call detail|call record/.test(value)) {
+            visual.iconCls = 'x-fa fa-list-alt';
+            visual.tone = 'purple';
+        } else if (/configuration|setting|config|ajuste/.test(value)) {
+            visual.iconCls = 'x-fa fa-sliders';
+            visual.tone = 'gray';
+        } else if (/campaign|broadcast|voice/.test(value)) {
+            visual.iconCls = 'x-fa fa-bullhorn';
+            visual.tone = 'red';
+        } else if (/callshop|call shop/.test(value)) {
+            visual.iconCls = 'x-fa fa-headphones';
+            visual.tone = 'pink';
+        } else if (/service|product/.test(value)) {
+            visual.iconCls = 'x-fa fa-cubes';
+            visual.tone = 'teal';
+        } else if (/minute|time|clock/.test(value)) {
+            visual.iconCls = 'x-fa fa-clock-o';
+            visual.tone = 'teal';
+        } else if (/ata|device|hardware/.test(value)) {
+            visual.iconCls = 'x-fa fa-hdd-o';
+            visual.tone = 'gray';
+        } else if (/menu/.test(value)) {
+            visual.iconCls = 'x-fa fa-th-large';
+            visual.tone = 'blue';
+        } else if (/extra|plugin|addon/.test(value)) {
+            visual.iconCls = 'x-fa fa-puzzle-piece';
+            visual.tone = visual.tone === 'gray' ? 'purple' : visual.tone;
+        }
+        return visual;
+    },
+    getMacDockIcon: function (text, module) {
+        var value = (String(module || '') + ' ' + String(text || '')).toLowerCase();
+        if (/summary|report|relat/.test(value)) {
+            return 'x-fa fa-bar-chart';
+        }
+        if (/callonline|call online|calls online/.test(value)) {
+            return 'x-fa fa-phone';
+        }
+        if (/sip|iax|user/.test(value)) {
+            return 'x-fa fa-phone-square';
+        }
+        if (/refill|credit|recarga/.test(value)) {
+            return 'x-fa fa-money';
+        }
+        if (/rate|tariff|tarif/.test(value)) {
+            return 'x-fa fa-tags';
+        }
+        if (/trunk|route|rota/.test(value)) {
+            return 'x-fa fa-exchange';
+        }
+        if (/cdr|call|chamada/.test(value)) {
+            return 'x-fa fa-list-alt';
+        }
+        if (/setting|config/.test(value)) {
+            return 'x-fa fa-cog';
+        }
+        return 'x-fa fa-th-large';
+    },
+    createSubMenu: function (subMenu) {
+        var me = this,
+            objModule,
+            text,
+            iconCls,
+            desktopIconCls,
+            action,
+            hasAction,
+            id;
+        Ext.each(subMenu, function (item) {
+            text = (item.text.indexOf('t(') !== -1) ? eval(item.text) : item.text;
+            iconCls = item.iconCls || me.iconDefault;
+            desktopIconCls = window.isMac ? me.getMacDockIcon(text, item.module) : iconCls;
+            action = item.action;
+            hasAction = Ext.isDefined(action);
+            if (item.leaf) {
+                id = item.module + 'window';
+                objModule = Ext.clone(Ext.create('Ext.ux.desktop.Module', {
+                    app: me,
+                    id: id,
+                    module: {
+                        title: text,
+                        iconCls: desktopIconCls,
+                        xtype: item.module + 'module',
+                        module: item.module,
+                        titleModule: text,
+                        allowCreate: hasAction ? action.search('c') !== -1 : false,
+                        allowUpdate: hasAction ? action.search('u') !== -1 : false,
+                        allowDelete: hasAction ? action.search('d') !== -1 : false
+                    }
+                }));
+                me.modules.push(objModule);
+                if (item.createShortCut == 1) {
+                    me.iconsDesktop.push({
+                        name: text,
+                        glyph: icons[iconCls],
+                        iconCls: desktopIconCls,
+                        module: id,
+                        color: item.color
+                    });
+                }
+                if (item.createQuickStart == 1) {
+                    me.quickStart.push({
+                        name: text,
+                        iconCls: desktopIconCls,
+                        module: id
+                    });
+                }
+                item.text = text;
+                item.iconCls = desktopIconCls;
+                item.handler = Ext.bind(me.createWindow, me, [objModule]);
+            } else {
+                item.text = text;
+                item.iconCls = iconCls;
+                item.menu = me.createSubMenu(item.rows);
+            }
+        }, me);
+        return subMenu;
+    },
+    getModules: function () {
+        return this.modules;
+    },
+    getDesktopConfig: function () {
+        var me = this,
+            ret = me.callParent(),
+            shortcutData = window.isMac ? me.macApplications : me.iconsDesktop,
+            shortcutStore = Ext.create('Ext.data.Store', {
+                fields: me.fieldsShortcut,
+                data: shortcutData
+            });
+        return Ext.apply(ret, {
+            cls: window.isMac ? 'mb-mac-desktop' : '',
+            macApplicationMenus: me.macApplicationMenus,
+            contextMenuItems: [{
+                handler: 'openChangePassword',
+                iconCls: 'icon-change-password',
+                text: t('Change password'),
+                hidden: !App.user.isAdmin
+            }, {
+                text: t('Import Login Background'),
+                glyph: icons.cog,
+                handler: 'importLoginBackground',
+                hidden: !App.user.isAdmin
+            }, {
+                text: t('Import wallpaper'),
+                glyph: icons.cog,
+                handler: 'importWallpaper',
+                hidden: !App.user.isAdmin
+            }, {
+                text: t('Settings theme'),
+                iconCls: 'icon-wallpaper',
+                handler: 'openSettings',
+                hidden: !App.user.isAdmin
+            }],
+            shortcuts: shortcutStore,
+            macDesktopShortcuts: Ext.clone(me.iconsDesktop),
+            locale: me.localeDefault,
+            theme: me.themeDefault,
+            wallpaper: (window.wallpapers) || me.wallpaperDefault,
+            wallpaperStretch: me.wallpaperStretch
+        });
+    },
+    getStartConfig: function () {
+        var me = this;
+        return {
+            app: me,
+            menu: me.modulesMenu,
+            title: me.user,
+            glyph: icons.user,
+            iconCls: undefined,
+            height: 300,
+            toolConfig: {
+                width: window.isThemeClassic ? 110 : 125,
+                defaults: {
+                    textAlign: 'left'
+                },
+                items: [{
+                    text: t('Import wallpaper'),
+                    glyph: icons.cog,
+                    handler: 'importLogo',
+                    hidden: App.user.isCdmin
+                }, {
+                    text: t('Settings theme'),
+                    iconCls: 'icon-wallpaper',
+                    handler: 'openSettings',
+                    hidden: !App.user.isAdmin
+                }, '-', {
+                    text: me.textLogout,
+                    glyph: icons.exit,
+                    handler: 'logout'
+                }]
+            }
+        };
+    },
+    getTaskbarConfig: function () {
+        var me = this,
+            ret = me.callParent();
+        return Ext.apply(ret, {
+            startBtnText: me.startButtonText,
+            quickStart: me.quickStart,
+            getTrayConfig: me.getTrayConfig,
+            trayItems: [{
+                xtype: 'credit'
+            }, {
+                xtype: 'locale'
+            }, '-', {
+                xtype: 'trayclock',
+                flex: 1
+            }]
+        });
+    },
+    getTrayConfig: function () {
+        var ret = {
+            width: App.user.isAdmin ? 120 : window.isThemeClassic ? 220 : 230,
+            items: this.trayItems
+        };
+        delete this.trayItems;
+        return ret;
+    }
+});
+
+
+;
+/* Source: classic/src/overrides/ux/desktop/Desktop.js */
+Ext.define('Overrides.ux.desktop.Desktop', {
+    override: 'Ext.ux.desktop.Desktop',
+    textTitle: t('Title'),
+    textCascade: t('Cascade'),
+    textRestore: t('Restore'),
+    textMinimize: t('Minimize'),
+    textMaximize: t('Maximize'),
+    textClose: t('Close'),
+    shortcutTpl: ['<tpl for=".">', '<div class="ux-desktop-shortcut" style="width:100px;" id="{module}-shortcut">', '<div class="ux-desktop-shortcut-icon {iconCls}" style="width:80px;" >', '<span style="font-family:icons; font-size: 48px; color: {color};"></span>', '<img src="', Ext.BLANK_IMAGE_URL, '" title="{name}">', '</div>', '<span class="ux-desktop-shortcut-text" >{name}</span>', '</div>', '</tpl>', '<div class="x-clear"></div>'],
+    macShortcutTpl: [
+        '<div class="mb-mac-app-directory">',
+        '<div class="mb-mac-app-directory-heading">',
+        '<span class="x-fa fa-th-large" aria-hidden="true"></span>',
+        '<span class="mb-mac-directory-title">' + t('Applications') + '</span>',
+        '</div>',
+        '<div class="mb-mac-app-grid">',
+        '<tpl for=".">',
+        '<div class="mb-mac-application" id="{id}" role="button" tabindex="0" aria-label="{name}">',
+        '<div class="mb-mac-app-icon mb-mac-app-icon-{tone}">',
+        '<span class="mb-mac-app-symbol x-fa {iconCls}" aria-hidden="true"></span>',
+        '</div>',
+        '<span class="mb-mac-app-name">{name}</span>',
+        '</div>',
+        '</tpl>',
+        '</div>',
+        '</div>'
+    ],
+    macDirectoryItemsTpl: [
+        '<tpl for=".">',
+        '<button class="mb-mac-directory-item" type="button" data-menu-index="{menuIndex}" aria-label="{name}">',
+        '<span class="mb-mac-app-icon mb-mac-app-icon-{tone}">',
+        '<span class="mb-mac-app-symbol {iconCls}" aria-hidden="true"></span>',
+        '<tpl if="isFolder"><span class="mb-mac-directory-folder-mark x-fa fa-chevron-right" aria-hidden="true"></span></tpl>',
+        '</span>',
+        '<span class="mb-mac-app-name">{name}</span>',
+        '</button>',
+        '</tpl>'
+    ],
+    macDesktopShortcutTpl: [
+        '<tpl for=".">',
+        '<div class="mb-mac-desktop-shortcut" role="button" tabindex="0" aria-label="{name}">',
+        '<span class="mb-mac-app-icon mb-mac-app-icon-{tone}">',
+        '<span class="mb-mac-app-symbol {iconCls}" aria-hidden="true"></span>',
+        '</span>',
+        '<span class="mb-mac-desktop-shortcut-name">{name}</span>',
+        '</div>',
+        '</tpl>'
+    ],
+    initComponent: function () {
+        var me = this;
+        me.callParent(arguments);
+        me.on('boxready', me.organizeShortcuts, me);
+        Ext.getWin().on('resize', me.organizeShortcuts, me);
+        if (window.isMac) {
+            Ext.getWin().on('resize', me.scheduleMacWindowConstraints, me);
+            Ext.getWin().on('resize', me.syncMacDashboardWidgetPosition, me);
+        }
+    },
+    afterRender: function () {
+        var me = this;
+        me.callParent(arguments);
+        me.shortcuts.on('datachanged', me.organizeShortcuts, me);
+        if (window.isMac) {
+            me.shortcutsView.el.on('click', me.onMacDirectoryClick, me);
+            me.renderMacDesktopShortcuts();
+            me.scheduleMacDashboardWidgetRender();
+            me.on('boxready', me.scheduleMacDashboardWidgetRender, me, {
+                single: true
+            });
+            me.on('afterlayout', me.scheduleMacDashboardWidgetRender, me, {
+                single: true
+            });
+            me.on('resize', me.constrainMacWindows, me);
+        }
+    },
+    scheduleMacDashboardWidgetRender: function () {
+        var me = this;
+
+        if (!me.isMacWorkspaceActive() || me.macDashboardWidget || me.macDashboardWidgetRetryCount > 20) {
+            return;
+        }
+        me.macDashboardWidgetRetryCount = (me.macDashboardWidgetRetryCount || 0) + 1;
+        Ext.defer(function () {
+            if (me.destroyed || me.macDashboardWidget) {
+                return;
+            }
+            me.renderMacDashboardWidgets();
+            if (!me.macDashboardWidget) {
+                me.scheduleMacDashboardWidgetRender();
+            }
+        }, me.macDashboardWidgetRetryCount === 1 ? 80 : 350, me);
+    },
+    isMacWorkspaceActive: function () {
+        var body = Ext.getBody && Ext.getBody(),
+            html = Ext.fly(document.documentElement);
+
+        return window.isMac || (body && body.hasCls('mb-macos')) || (html && html.hasCls('mb-macos'));
+    },
+    hasMacDashboardAccess: function () {
+        return !!(window.App && App.user && (App.user.isAdmin === true || App.user.isAdmin === 1 || App.user.isAdmin === '1'));
+    },
+    renderMacDashboardWidgets: function () {
+        var me = this;
+
+        if (!me.isMacWorkspaceActive() || !me.hasMacDashboardAccess() || !me.body || me.macDashboardWidget) {
+            return;
+        }
+
+        Ext.require([
+            'MBilling.store.StatusSystem',
+            'MBilling.store.CallOnlineChart',
+            'MBilling.store.TrunkChart'
+        ], function () {
+            if (!me.body || me.destroyed || me.macDashboardWidget) {
+                return;
+            }
+            me.macDashboardWidgetRetryCount = 0;
+            me.macDashboardData = {
+                status: {},
+                calls: [],
+                trunks: []
+            };
+            me.macStatusStore = Ext.create('MBilling.store.StatusSystem');
+            me.macCallsStore = Ext.create('MBilling.store.CallOnlineChart');
+            me.macTrunksStore = Ext.create('MBilling.store.TrunkChart');
+            me.macDashboardWidget = Ext.create('Ext.Component', {
+                renderTo: me.body,
+                cls: 'mb-mac-dashboard-widget',
+                width: 376,
+                height: 432,
+                x: 28,
+                y: 42,
+                style: {
+                    position: 'absolute',
+                    zIndex: 3
+                },
+                html: me.buildMacDashboardHtml(),
+                listeners: {
+                    afterrender: function (widget) {
+                        me.macDashboardWidget = widget;
+                        widget.el.setStyle({
+                            position: 'absolute',
+                            zIndex: 3
+                        });
+                        widget.el.on('click', function (event) {
+                            if (event.getTarget('.mb-mac-widget-open-dashboard', widget.el.dom)) {
+                                event.stopEvent();
+                                me.openMacDashboardModule();
+                            }
+                        });
+                        me.syncMacDashboardWidgetPosition();
+                        me.loadMacDashboardWidgets();
+                        me.macDashboardTask = Ext.create('Ext.util.DelayedTask', function () {
+                            me.loadMacDashboardWidgets();
+                            me.macDashboardTask.delay(15000);
+                        }, me);
+                        me.macDashboardTask.delay(15000);
+                    }
+                }
+            });
+        });
+    },
+    openMacDashboardModule: function () {
+        var me = this,
+            modules,
+            module,
+            win,
+            openWindow;
+
+        if (!me.hasMacDashboardAccess()) {
+            return;
+        }
+        openWindow = function () {
+            module = me.app.getModule('dashboardwindow') || me.app.getModule('dashboard');
+            if (!module) {
+                modules = me.app.getModules ? me.app.getModules() : [];
+                module = Ext.Array.findBy(modules, function (item) {
+                    return item && item.module && item.module.module === 'dashboard';
+                });
+            }
+            if (!module) {
+                module = Ext.create('Ext.ux.desktop.Module', {
+                    app: me.app,
+                    id: 'dashboardwindow',
+                    module: {
+                        title: t('Dashboard'),
+                        iconCls: window.isMac && me.app.getMacDockIcon ? me.app.getMacDockIcon(t('Dashboard'), 'dashboard') : 'x-fa fa-dashboard',
+                        xtype: 'dashboardmodule',
+                        module: 'dashboard',
+                        titleModule: t('Dashboard')
+                    }
+                });
+                me.app.modules.push(module);
+            }
+            win = module && module.createWindow();
+            if (win) {
+                me.restoreWindow(win);
+            }
+        };
+        if (!Ext.ClassManager.get('MBilling.view.dashboard.Module')) {
+            Ext.require('MBilling.view.dashboard.Module', openWindow);
+            return;
+        }
+        openWindow();
+    },
+    loadMacDashboardWidgets: function () {
+        var me = this;
+
+        if (!me.hasMacDashboardAccess() || !me.macDashboardWidget || me.macDashboardWidget.destroyed) {
+            return;
+        }
+        if (me.macStatusStore) {
+            me.macStatusStore.load({
+                scope: me,
+                callback: function (records) {
+                    me.macDashboardData.status = records && records[0] ? Ext.apply({}, records[0].data) : {};
+                    me.updateMacDashboardWidgets();
+                }
+            });
+        }
+        if (me.macCallsStore) {
+            me.macCallsStore.setRemoteFilter(true);
+            me.macCallsStore.filter('hours', 1);
+            me.macCallsStore.load({
+                scope: me,
+                callback: function (records) {
+                    me.macDashboardData.calls = Ext.Array.map(records || [], function (record) {
+                        return Ext.apply({}, record.data);
+                    }).reverse();
+                    me.updateMacDashboardWidgets();
+                }
+            });
+        }
+        if (me.macTrunksStore) {
+            me.macTrunksStore.load({
+                scope: me,
+                callback: function (records) {
+                    me.macDashboardData.trunks = Ext.Array.map(records || [], function (record) {
+                        return Ext.apply({}, record.data);
+                    });
+                    me.updateMacDashboardWidgets();
+                }
+            });
+        }
+    },
+    updateMacDashboardWidgets: function () {
+        if (this.hasMacDashboardAccess() && this.macDashboardWidget && !this.macDashboardWidget.destroyed) {
+            this.macDashboardWidget.update(this.buildMacDashboardHtml());
+        }
+    },
+    getMacDashboardNumber: function (value, fallback) {
+        if (Ext.isEmpty(value) || value === 'undefined') {
+            return Ext.isDefined(fallback) ? fallback : '0';
+        }
+        return value;
+    },
+    getMacDashboardMetric: function (title, value, iconCls, tone) {
+        return '<div class="mb-mac-widget-metric mb-mac-widget-' + tone + '">' +
+            '<span class="mb-mac-widget-icon x-fa ' + iconCls + '"></span>' +
+            '<span class="mb-mac-widget-value">' + Ext.String.htmlEncode(String(value)) + '</span>' +
+            '<span class="mb-mac-widget-label">' + Ext.String.htmlEncode(title) + '</span>' +
+            '</div>';
+    },
+    getMacDashboardCallChart: function (records) {
+        var totalValues = [],
+            answerValues = [],
+            allValues,
+            max,
+            totalPoints,
+            answerPoints,
+            buildPoints;
+
+        Ext.each(records || [], function (record) {
+            var total = parseFloat(record.total),
+                answer = parseFloat(record.answer);
+            if (!isNaN(total)) {
+                totalValues.push(total);
+            }
+            if (!isNaN(answer)) {
+                answerValues.push(answer);
+            }
+        });
+        totalValues = totalValues.slice(-28);
+        answerValues = answerValues.slice(-28);
+        if (!totalValues.length) {
+            totalValues = [0, 0, 0, 0, 0, 0];
+        }
+        if (!answerValues.length) {
+            answerValues = [0, 0, 0, 0, 0, 0];
+        }
+        allValues = totalValues.concat(answerValues);
+        max = Math.max.apply(Math, allValues);
+        if (!max) {
+            max = 1;
+        }
+        buildPoints = function (values) {
+            var points = [];
+            Ext.each(values, function (value, index) {
+                var x = values.length === 1 ? 120 : (index * (240 / (values.length - 1))),
+                    y = 76 - ((value / max) * 58);
+                points.push(x.toFixed(1) + ',' + y.toFixed(1));
+            });
+            return points;
+        };
+        totalPoints = buildPoints(totalValues);
+        answerPoints = buildPoints(answerValues);
+        return '<svg class="mb-mac-widget-sparkline" viewBox="0 0 240 86" preserveAspectRatio="none" aria-label="' + Ext.String.htmlEncode(t('Simultaneous calls')) + '">' +
+            '<defs>' +
+            '<linearGradient id="mbMacTotalLine" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#b7d45c" stop-opacity=".55"/><stop offset="1" stop-color="#6f8718" stop-opacity=".95"/></linearGradient>' +
+            '<linearGradient id="mbMacAnswerLine" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#7cc8ff" stop-opacity=".55"/><stop offset="1" stop-color="#0a5eb8" stop-opacity=".95"/></linearGradient>' +
+            '</defs>' +
+            '<line x1="0" x2="240" y1="18" y2="18" class="mb-mac-widget-gridline"/>' +
+            '<line x1="0" x2="240" y1="47" y2="47" class="mb-mac-widget-gridline"/>' +
+            '<line x1="0" x2="240" y1="76" y2="76" class="mb-mac-widget-gridline"/>' +
+            '<polyline points="' + totalPoints.join(' ') + '" fill="none" stroke="url(#mbMacTotalLine)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '<polyline points="' + answerPoints.join(' ') + '" fill="none" stroke="url(#mbMacAnswerLine)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>';
+    },
+    buildMacDashboardHtml: function () {
+        var data = this.macDashboardData || {},
+            status = data.status || {},
+            calls = data.calls || [],
+            currentCalls = calls.length ? calls[calls.length - 1] : {},
+            cpu = this.getMacDashboardNumber(status.cpuPercent),
+            activeUsers = this.getMacDashboardNumber(status.totalActiveUsers),
+            monthProfit = this.getMacDashboardNumber(status.monthprofit),
+            callTotal = this.getMacDashboardNumber(currentCalls.total),
+            callAnswer = this.getMacDashboardNumber(currentCalls.answer),
+            currency = App.user.currency || '';
+
+        return '<div class="mb-mac-widget-shell">' +
+            '<div class="mb-mac-widget-top">' +
+            '<div><div class="mb-mac-widget-kicker">' + Ext.String.htmlEncode(t('Dashboard')) + '</div>' +
+            '<div class="mb-mac-widget-title"></div></div>' +
+            '<div class="mb-mac-widget-live"><span></span>' + Ext.String.htmlEncode(t('Live')) + '</div>' +
+            '</div>' +
+            '<div class="mb-mac-widget-grid">' +
+            this.getMacDashboardMetric('CPU', cpu + '%', 'fa-server', 'blue') +
+            this.getMacDashboardMetric(t('Calls'), callTotal, 'fa-phone', 'orange') +
+            this.getMacDashboardMetric(t('Active users'), activeUsers, 'fa-users', 'green') +
+            this.getMacDashboardMetric(t('Month profit'), currency + ' ' + monthProfit, 'fa-line-chart', 'purple') +
+            '</div>' +
+            '<div class="mb-mac-widget-card mb-mac-widget-card-large">' +
+            '<div class="mb-mac-widget-card-head"><span>' + Ext.String.htmlEncode(t('Simultaneous calls')) + '</span><strong>' + Ext.String.htmlEncode(String(callTotal)) + '</strong></div>' +
+            this.getMacDashboardCallChart(calls) +
+            '<div class="mb-mac-widget-card-foot"><span><i class="mb-mac-widget-dot mb-mac-widget-dot-total"></i>' + Ext.String.htmlEncode(t('Total')) + ': ' + Ext.String.htmlEncode(String(callTotal)) + '</span><span><i class="mb-mac-widget-dot mb-mac-widget-dot-answer"></i>' + Ext.String.htmlEncode(t('Answered')) + ': ' + Ext.String.htmlEncode(String(callAnswer)) + '</span></div>' +
+            '</div>' +
+            '<button class="mb-mac-widget-open-dashboard" type="button">' + t('See more') + '<span class="x-fa fa-chevron-right"></span></button>' +
+            '</div>';
+    },
+    syncMacDashboardWidgetPosition: function () {
+        var me = this,
+            widget = me.macDashboardWidget,
+            bodyWidth,
+            width,
+            height;
+
+        if (!me.isMacWorkspaceActive() || !widget || widget.destroyed || !me.body) {
+            return;
+        }
+        if (!me.hasMacDashboardAccess()) {
+            widget.hide();
+            return;
+        }
+        bodyWidth = me.body.getWidth();
+        if (bodyWidth < 980) {
+            widget.hide();
+            return;
+        }
+        widget.show();
+        if (widget.el) {
+            widget.el.setStyle({
+                position: 'absolute',
+                zIndex: 3
+            });
+        }
+        width = Math.min(Math.max(bodyWidth * 0.25, 330), 370);
+        height = 456;
+        widget.setSize(width, height);
+        widget.setPosition(28, 42);
+    },
+    renderMacDesktopShortcuts: function () {
+        var me = this,
+            shortcuts = me.macDesktopShortcuts || [],
+            data = [];
+
+        if (!window.isMac || !me.body) {
+            return;
+        }
+        Ext.each(shortcuts, function (shortcut, index) {
+            var visual = me.app.getMacMenuItemVisual(shortcut.name, shortcut.module, false, index);
+            data.push(Ext.apply(Ext.apply({}, shortcut), {
+                iconCls: shortcut.iconCls || visual.iconCls,
+                name: Ext.String.htmlEncode(shortcut.name || ''),
+                tone: visual.tone
+            }));
+        });
+        me.macDesktopShortcutsView = Ext.create('Ext.view.View', {
+            renderTo: me.body,
+            cls: 'mb-mac-desktop-shortcuts',
+            overItemCls: 'mb-mac-desktop-shortcut-over',
+            selectedItemCls: 'mb-mac-desktop-shortcut-selected',
+            trackOver: true,
+            itemSelector: 'div.mb-mac-desktop-shortcut',
+            store: Ext.create('Ext.data.Store', {
+                fields: me.app.fieldsShortcut,
+                data: data
+            }),
+            tpl: new Ext.XTemplate(me.macDesktopShortcutTpl),
+            listeners: {
+                itemclick: me.openMacDesktopShortcut,
+                itemkeydown: function (view, record, item, index, event) {
+                    if (event.getKey() === event.ENTER || event.getKey() === event.SPACE) {
+                        event.stopEvent();
+                        me.openMacDesktopShortcut(view, record);
+                    }
+                },
+                scope: me
+            }
+        });
+    },
+    openMacDesktopShortcut: function (view, record) {
+        var me = this,
+            module = me.app.getModule(record.get('module')),
+            win = module && module.createWindow();
+
+        if (win) {
+            me.restoreWindow(win);
+        }
+    },
+    createWindow: function (config, cls) {
+        var me = this,
+            win = me.callParent(arguments);
+
+        if (window.isMac && win) {
+            win.on({
+                show: function () {
+                    Ext.defer(me.constrainMacWindow, 10, me, [win]);
+                },
+                maximize: function () {
+                    Ext.defer(me.constrainMacWindow, 10, me, [win, true]);
+                },
+                restore: function () {
+                    Ext.defer(me.constrainMacWindow, 10, me, [win]);
+                }
+            });
+            win.on('boxready', function () {
+                me.decorateMacWindowControls(win);
+                Ext.defer(me.constrainMacWindow, 10, me, [win]);
+            }, me, {
+                single: true
+            });
+        }
+        return win;
+    },
+    decorateMacWindowControls: function (win) {
+        var header = win && win.getHeader ? win.getHeader() : null;
+
+        if (!window.isMac || !header || !header.el) {
+            return;
+        }
+        Ext.Array.each(header.el.query('.x-tool'), function (toolNode) {
+            var tool = Ext.get(toolNode),
+                image = tool.down('.x-tool-img');
+
+            if (!image) {
+                return;
+            }
+            if (image.hasCls('x-tool-close')) {
+                tool.addCls('mb-mac-window-control mb-mac-window-close');
+            } else if (image.hasCls('x-tool-minimize')) {
+                tool.addCls('mb-mac-window-control mb-mac-window-minimize');
+            } else if (image.hasCls('x-tool-maximize') || image.hasCls('x-tool-restore')) {
+                tool.addCls('mb-mac-window-control mb-mac-window-zoom');
+            }
+        });
+    },
+    getMacWindowBounds: function (win) {
+        var targetEl = win.floatParent ? win.floatParent.getTargetEl() : this.body,
+            targetBox = targetEl.getBox(),
+            taskbarBox = this.taskbar && this.taskbar.el ? this.taskbar.el.getBox() : null,
+            inset = 8,
+            dockGap = 12,
+            bottom = taskbarBox ? taskbarBox.y - targetBox.y - dockGap : targetBox.height - inset;
+
+        return {
+            x: inset,
+            y: inset,
+            width: Math.max(targetBox.width - (inset * 2), 100),
+            height: Math.max(bottom - inset, 100)
+        };
+    },
+    constrainMacWindow: function (win, forceMaximized) {
+        var bounds,
+            position,
+            width,
+            height,
+            x,
+            y;
+
+        if (!window.isMac || !win || win.destroyed || !win.rendered || !win.isVisible()) {
+            return;
+        }
+        bounds = this.getMacWindowBounds(win);
+        if (forceMaximized || win.maximized) {
+            win.setSize(bounds.width, bounds.height);
+            win.setPosition(bounds.x, bounds.y);
+            return;
+        }
+        position = win.getPosition(true);
+        width = Math.min(win.getWidth(), bounds.width);
+        height = Math.min(win.getHeight(), bounds.height);
+        x = Ext.Number.constrain(position[0], bounds.x, bounds.x + bounds.width - width);
+        y = Ext.Number.constrain(position[1], bounds.y, bounds.y + bounds.height - height);
+        win.setSize(width, height);
+        win.setPosition(x, y);
+    },
+    constrainMacWindows: function () {
+        var me = this;
+        if (!window.isMac || !me.windows) {
+            return;
+        }
+        me.windows.each(function (win) {
+            me.constrainMacWindow(win, win.maximized);
+        });
+    },
+    scheduleMacWindowConstraints: function () {
+        Ext.defer(this.constrainMacWindows, 60, this);
+    },
+    createDesktopMenu: function () {
+        var me = this,
+            ret = {
+                items: me.contextMenuItems || []
+            };
+        if (ret.items.length) {
+            ret.items.push('-');
+        }
+        ret.items.push({
+            text: me.textTitle,
+            handler: me.tileWindows,
+            scope: me,
+            minWindows: 1
+        }, {
+            text: me.textCascade,
+            handler: me.cascadeWindows,
+            scope: me,
+            minWindows: 1
+        });
+        return ret;
+    },
+    createWindowMenu: function () {
+        var me = this;
+        return {
+            defaultAlign: 'br-tr',
+            items: [{
+                text: me.textRestore,
+                handler: me.onWindowMenuRestore,
+                scope: me
+            }, {
+                text: me.textMinimize,
+                handler: me.onWindowMenuMinimize,
+                scope: me
+            }, {
+                text: me.textMaximize,
+                handler: me.onWindowMenuMaximize,
+                scope: me
+            }, '-', {
+                text: me.textClose,
+                handler: me.onWindowMenuClose,
+                scope: me
+            }],
+            listeners: {
+                beforeshow: me.onWindowMenuBeforeShow,
+                hide: me.onWindowMenuHide,
+                scope: me
+            }
+        };
+    },
+    createDataView: function () {
+        var me = this;
+        if (window.isMac) {
+            return {
+                xtype: 'dataview',
+                cls: 'mb-mac-app-directory-host',
+                overItemCls: 'mb-mac-application-over',
+                selectedItemCls: 'mb-mac-application-selected',
+                trackOver: true,
+                itemSelector: 'div.mb-mac-application',
+                store: me.shortcuts,
+                style: {
+                    position: 'absolute'
+                },
+                x: 0,
+                y: 0,
+                tpl: new Ext.XTemplate(me.macShortcutTpl),
+                listeners: {
+                    itemkeydown: function (view, record, item, index, event) {
+                        if (event.getKey() === event.ENTER || event.getKey() === event.SPACE) {
+                            event.stopEvent();
+                            me.openMacApplication(record, item);
+                        }
+                    }
+                }
+            };
+        }
+        return {
+            xtype: 'dataview',
+            overItemCls: 'x-view-over',
+            trackOver: true,
+            itemSelector: me.shortcutItemSelector,
+            store: me.shortcuts,
+            style: {
+                position: 'absolute'
+            },
+            x: 0,
+            y: 0,
+            tpl: new Ext.XTemplate(me.shortcutTpl)
+        };
+    },
+    onShortcutItemClick: function (dataView, record, item) {
+        if (window.isMac) {
+            return this.openMacApplication(record, item);
+        }
+        return this.callParent(arguments);
+    },
+    openMacApplication: function (record, item) {
+        var me = this,
+            index = record.get('menuIndex'),
+            menuItems = me.macApplicationMenus && me.macApplicationMenus[index];
+
+        if (!menuItems) {
+            return;
+        }
+        me.app.cancelMacApplicationsHide();
+        me.app.macApplicationsKeepOpenUntilMove = true;
+        me.macDirectoryStack = [];
+        me.renderMacApplicationDirectory(record.get('name'), menuItems);
+    },
+    getMacDirectoryItems: function (menu) {
+        if (Ext.isArray(menu)) {
+            return menu;
+        }
+        if (menu && menu.items) {
+            return menu.items.items || menu.items;
+        }
+        return [];
+    },
+    renderMacApplicationDirectory: function (title, menuItems) {
+        var me = this,
+            directory = me.shortcutsView.el.down('.mb-mac-app-directory'),
+            heading,
+            grid,
+            visualItems = [];
+
+        if (!directory) {
+            return;
+        }
+        heading = directory.down('.mb-mac-app-directory-heading');
+        grid = directory.down('.mb-mac-app-grid');
+        me.macCurrentDirectory = {
+            title: title,
+            items: menuItems
+        };
+        Ext.each(menuItems, function (menuItem, index) {
+            var children,
+                visual;
+            if (!menuItem || Ext.isString(menuItem) || menuItem.hidden === true) {
+                return;
+            }
+            children = me.getMacDirectoryItems(menuItem.menu);
+            visual = me.app.getMacMenuItemVisual(menuItem.text, menuItem.module, children.length > 0, index);
+            visualItems.push({
+                menuIndex: index,
+                name: Ext.String.htmlEncode(menuItem.text || ''),
+                iconCls: visual.iconCls,
+                tone: visual.tone,
+                isFolder: children.length > 0
+            });
+        });
+        heading.setHtml(
+            '<button class="mb-mac-directory-back" type="button" aria-label="' + Ext.String.htmlEncode(t('Back')) + '">' +
+            '<span class="x-fa fa-chevron-left" aria-hidden="true"></span>' +
+            '</button>' +
+            '<span class="mb-mac-directory-title">' + Ext.String.htmlEncode(title) + '</span>'
+        );
+        grid.setHtml(new Ext.XTemplate(me.macDirectoryItemsTpl).apply(visualItems));
+        me.app.positionMacApplications();
+    },
+    onMacDirectoryClick: function (event) {
+        var me = this,
+            back = event.getTarget('.mb-mac-directory-back', me.shortcutsView.el.dom),
+            target = event.getTarget('.mb-mac-directory-item', me.shortcutsView.el.dom),
+            menuItem,
+            children,
+            previous;
+
+        if (back) {
+            event.stopEvent();
+            me.app.cancelMacApplicationsHide();
+            me.app.macApplicationsKeepOpenUntilMove = true;
+            previous = me.macDirectoryStack && me.macDirectoryStack.pop();
+            if (previous) {
+                me.renderMacApplicationDirectory(previous.title, previous.items);
+            } else {
+                me.resetMacApplicationDirectory();
+                me.app.positionMacApplications();
+            }
+            return;
+        }
+        if (!target || !me.macCurrentDirectory) {
+            return;
+        }
+        event.stopEvent();
+        me.app.cancelMacApplicationsHide();
+        menuItem = me.macCurrentDirectory.items[parseInt(target.getAttribute('data-menu-index'), 10)];
+        if (!menuItem) {
+            return;
+        }
+        children = me.getMacDirectoryItems(menuItem.menu);
+        if (children.length) {
+            me.app.macApplicationsKeepOpenUntilMove = true;
+            me.macDirectoryStack = me.macDirectoryStack || [];
+            me.macDirectoryStack.push(me.macCurrentDirectory);
+            me.renderMacApplicationDirectory(menuItem.text, children);
+            return;
+        }
+        if (Ext.isFunction(menuItem.handler)) {
+            menuItem.handler.call(menuItem.scope || me.app, menuItem);
+        }
+        me.app.hideMacApplications(true);
+    },
+    resetMacApplicationDirectory: function () {
+        if (!this.macCurrentDirectory) {
+            return;
+        }
+        this.macCurrentDirectory = null;
+        this.macDirectoryStack = [];
+        this.shortcutsView.refresh();
+    },
+    organizeShortcuts: function () {
+        var me = this,
+            dataView = me.shortcutsView,
+            dataViewHeight = dataView.getHeight(),
+            top = 10,
+            left = window.isMac ? Math.max(dataView.getWidth() - 108, 0) : 0,
+            height = 0,
+            id,
+            shortcut;
+        if (window.isMac) {
+            return;
+        }
+        dataView.getStore().each(function (rec) {
+            id = rec.get('module');
+            if (Ext.isDefined(id)) {
+                id = id + '-shortcut';
+                shortcut = Ext.get(id);
+                shortcut.setTop(top);
+                shortcut.setLeft(left);
+                height = shortcut.getHeight();
+                top = top + 84;
+                if (top + height > dataViewHeight) {
+                    left = left + (window.isMac ? -100 : 90);
+                    top = 10;
+                }
+            }
+        }, me);
+    }
+});
+
+
+;
+/* Source: classic/src/overrides/ux/desktop/Module.js */
+Ext.define('Overrides.ux.desktop.Module', {
+    override: 'Ext.ux.desktop.Module',
+    cfgWindow: {},
+    width: '90%',
+    height: '80%',
+    hiddenForm: false,
+    createWindow: function(src) {
+        var me = this,
+            desktop = me.app.getDesktop(),
+            cfgWindow = Ext.clone(me.cfgWindow),
+            items;
+        if (!me.win) {
+            me.win = desktop.createWindow(Ext.applyIf(cfgWindow, {
+                id: me.id,
+                title: (me.module && me.module.title) || me.title,
+                width: me.width,
+                height: me.height,
+                minWidth: Ext.Element.getViewportWidth() / 1.3,
+                minHeight: Ext.Element.getViewportHeight() / 1.3,
+                glyph: (me.module && me.module.glyph) || me.glyph,
+                animCollapse: false,
+                constrainHeader: true,
+                layout: 'fit',
+                border: true,
+                items: me.module || me.items,
+                hidden: me.hiddenForm,
+                listeners: {
+                    scope: me,
+                    beforeclose: me.onBeforeClose,
+                    show: me.loadStore
+                }
+            }));
+        }
+        me.win.show();
+        return me.win;
+    },
+    loadStore: function(win) {
+        var me = this,
+            grid = me.app.desktop.getActiveWindow() && me.app.desktop.getActiveWindow().down('grid'),
+            store = grid ? grid.store : null;
+        store && !store.getCount() && store.load({
+            scope: me,
+            callback: function() {
+                grid.view.refresh();
+            }
+        });
+        !Ext.Boot.platformTags.desktop && win.maximize();
+    },
+    onBeforeClose: function() {
+        var me = this,
+            grid = me.app.desktop.getActiveWindow() && me.app.desktop.getActiveWindow().down('grid'),
+            store = grid ? grid.store : null;
+        me.win = undefined;
+        if (store) {
+            store.removeAll(true);
+        }
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/desktop/TaskBar.js */
+Ext.define('Overrides.ux.desktop.TaskBar', {
+    override: 'Ext.ux.desktop.TaskBar',
+    initComponent: function () {
+        var me = this;
+        if (!window.isMac) {
+            return me.callParent(arguments);
+        }
+
+        me.quickStart = new Ext.toolbar.Toolbar(me.getQuickStart());
+        me.windowBar = new Ext.toolbar.Toolbar(me.getWindowBarConfig());
+
+        me.items = ['->', {
+            xtype: 'toolbar',
+            cls: 'mb-mac-dock',
+            items: [me.quickStart, {
+                xtype: 'splitter',
+                html: '&#160;',
+                height: 36,
+                width: 1,
+                cls: 'mb-mac-dock-separator'
+            }, {
+                xtype: 'button',
+                cls: 'ux-start-button mb-mac-launcher',
+                iconCls: 'mb-mac-applications-folder-icon',
+                tooltip: t('Applications'),
+                ariaLabel: t('Applications'),
+                handler: function (button, event) {
+                    me.app.showMacApplicationsFromClick(button, event);
+                },
+                listeners: {
+                    afterrender: function (button) {
+                        button.getEl().on({
+                            mouseover: function (event) {
+                                me.app.showMacApplicationsFromHover(button, event);
+                            },
+                            mouseleave: me.app.scheduleMacApplicationsHide,
+                            scope: me.app
+                        });
+                    }
+                }
+            }, {
+                xtype: 'button',
+                cls: 'ux-start-button mb-mac-settings-launcher',
+                iconCls: 'mb-mac-settings-icon',
+                tooltip: t('Settings'),
+                ariaLabel: t('Settings'),
+                handler: function (button, event) {
+                    me.app.showMacSettingsFromClick(button, event);
+                },
+                listeners: {
+                    afterrender: function (button) {
+                        button.getEl().on({
+                            mouseover: function (event) {
+                                me.app.showMacSettingsFromHover(button, event);
+                            },
+                            mouseleave: me.app.scheduleMacApplicationsHide,
+                            scope: me.app
+                        });
+                    }
+                }
+            }, me.windowBar]
+        }, '->'];
+
+        Ext.toolbar.Toolbar.prototype.initComponent.call(me);
+    },
+    getQuickStart: function () {
+        var me = this,
+            ret = {
+                minWidth: 20,
+                width: window.isMac ? undefined : (window.isThemeClassic ? 150 : 160),
+                cls: window.isMac ? 'mb-mac-quickstart' : '',
+                items: [],
+                enableOverflow: true
+            };
+        Ext.each(this.quickStart, function (item, index) {
+            ret.items.push({
+                tooltip: {
+                    text: item.name,
+                    align: 'bl-tl'
+                },
+                overflowText: item.name,
+                iconCls: item.iconCls,
+                module: item.module,
+                cls: window.isMac ? 'mb-mac-dock-button mb-mac-dock-tone-' + (index % 6) : '',
+                handler: me.onQuickStartClick,
+                scope: me
+            });
+        });
+        return ret;
+    },
+    getWindowBarConfig: function () {
+        if (!window.isMac) {
+            return this.callParent(arguments);
+        }
+        return {
+            cls: 'ux-desktop-windowbar mb-mac-windowbar',
+            items: [],
+            enableOverflow: true,
+            layout: {
+                overflowHandler: 'Scroller'
+            }
+        };
+    },
+    addTaskButton: function (win) {
+        if (window.isMac) {
+            var toneIndex = this.windowBar.items.getCount() % 6,
+                iconCls = win.iconCls || win.config.iconCls;
+            if (!iconCls || iconCls.indexOf('x-fa') === -1) {
+                iconCls = this.app.getMacDockIcon(win.title, win.module);
+            }
+            var dockButton = this.windowBar.add({
+                glyph: win.config.glyph,
+                iconCls: iconCls || 'x-fa fa-th-large',
+                cls: 'mb-mac-dock-button mb-mac-window-button mb-mac-window-tone-' + toneIndex,
+                enableToggle: true,
+                toggleGroup: 'all',
+                width: 44,
+                height: 44,
+                margin: '0 4 0 4',
+                tooltip: win.title,
+                ariaLabel: win.title,
+                listeners: {
+                    click: this.onWindowBtnClick,
+                    scope: this
+                },
+                win: win
+            });
+            dockButton.toggle(true);
+            return dockButton;
+        }
+        var config = {
+            textAlign: 'left',
+            glyph: win.config.glyph,
+            enableToggle: true,
+            toggleGroup: 'all',
+            width: 140,
+            margins: '0 2 0 3',
+            text: Ext.util.Format.ellipsis(win.title, 20),
+            listeners: {
+                click: this.onWindowBtnClick,
+                scope: this
+            },
+            win: win
+        };
+        var cmp = this.windowBar.add(config);
+        cmp.toggle(true);
+        return cmp;
+    }
+});
+
+
+;
+/* Source: classic/src/overrides/ux/form/SearchField.js */
+Ext.define('Overrides.ux.form.SearchField', {
+    override: 'Ext.ux.form.SearchField',
+    paramName: 'filter',
+    filterOnClick: true,
+    comparison: 'st',
+    type: 'string',
+    initComponent: function() {
+        var me = this,
+            proxy;
+        me.store = Ext.data.StoreManager.lookup(me.store || 'ext-empty-store');
+        me.callParent(arguments);
+        if (!me.filterOnClick) {
+            me.getTrigger('search').cls = null;
+            me.on('change', me.onSearchClick, me);
+        } else {
+            me.on('specialkey', function(f, e) {
+                if (e.getKey() == e.ENTER) {
+                    me.onSearchClick();
+                }
+            }, me, {
+                single: true
+            });
+        }
+        // We're going to use filtering
+        me.store.setRemoteFilter(true);
+        // Set up the proxy to encode the filter in the simplest way as a name/value pair
+        proxy = me.store.getProxy();
+        proxy.setFilterParam(me.paramName);
+        proxy.encodeFilters = function(filters) {
+            return filters[0].getValue();
+        }
+    },
+    onClearClick: function() {
+        var me = this;
+        if (me.activeFilter) {
+            me.setValue('');
+            me.cleanFilter();
+            me.store.load();
+            me.activeFilter = null;
+            me.getTrigger('clear').hide();
+            me.updateLayout();
+        }
+    },
+    onSearchClick: function() {
+        var me = this,
+            value = me.getValue();
+        if (value.length > 0) {
+            // Param name is ignored here since we use custom encoding in the proxy.
+            // id is used by the Store to replace any previous filter
+            if (me.store.defaultFilter[0] && me.type == 'date') {
+                //console.log('existe filter');
+            } else {
+                me.cleanFilter();
+            }
+            me.activeFilter = {
+                type: me.type,
+                field: me.fieldFilter,
+                value: me.comparison == 'gt' && value.length == 10 ? value + ' 00:00:00' : me.comparison == 'lt' && value.length == 10 ? value + ' 23:59:59' : value,
+                comparison: me.comparison
+            };
+            me.store.defaultFilter.push(me.activeFilter);
+            me.store.load();
+            me.getTrigger('clear').show();
+            me.updateLayout();
+        }
+    },
+    cleanFilter: function() {
+        var me = this,
+            mantainFilter = false;
+        Ext.each(me.store.defaultFilter, function(filter, idx, filters) {
+            if (filter.type === 'string' && filter.comparison === 'ct' && filter.field === me.fieldFilter) {
+                delete filters[idx];
+            }
+        });
+        if (mantainFilter == false) {
+            me.store.defaultFilter = [];
+            me.store.defaultFilter = Ext.Array.clean(me.store.defaultFilter);
+        }
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/form/field/DateTime.js */
+Ext.define('Overrides.ux.form.field.DateTime', {
+    override: 'Ext.ux.form.field.DateTime',
+    format: t('m/d/Y'),
+    submitFormat: 'Y-m-d H:i:s'
+});
+
+;
+/* Source: classic/src/overrides/ux/form/field/TimePicker.js */
+Ext.define('Overrides.ux.form.field.TimePicker', {
+    override: 'Ext.ux.form.field.TimePicker'
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/FiltersFeature.js */
+Ext.define('Overrides.ux.grid.FiltersFeature', {
+    override: 'Ext.ux.grid.FiltersFeature',
+    menuFilterText: t('Filter'),
+    encode: true,
+    getFilterData: function() {
+        var items = this.cmpsExtraFilters ? Ext.Array.merge(this.getFilterItems(), this.cmpsExtraFilters) : this.getFilterItems(),
+            filters = [],
+            n, nlen, item, d, i, len;
+        for (n = 0, nlen = items.length; n < nlen; n++) {
+            item = items[n];
+            if (item.active) {
+                d = [].concat(item.serialize());
+                for (i = 0, len = d.length; i < len; i++) {
+                    filters.push({
+                        field: item.field || item.dataIndex,
+                        data: d[i],
+                        type: d[i].type,
+                        value: d[i].value
+                    });
+                }
+            }
+        }
+        return filters;
+    },
+    onBeforeLoad: function(store, operation) {
+        var me = this,
+            extraFilter = {},
+            extraFilters = [],
+            dataFilter = {},
+            params = operation.getParams() || {},
+            filters;
+        Ext.each(store.defaultFilter, function(filter) {
+            extraFilter = {};
+            dataFilter = {};
+            extraFilter.field = filter.field;
+            Ext.apply(dataFilter, filter);
+            extraFilter.data = dataFilter;
+            extraFilters.push(Ext.clone(extraFilter));
+        });
+        if (extraFilters.length) {
+            filters = Ext.Array.merge(extraFilters, me.getFilterData());
+        } else {
+            filters = me.getFilterData();
+        }
+        me.cleanParams(params);
+        params[me.paramPrefix] = me.buildQuery(filters);
+        operation.setParams(params);
+    },
+    createFilters: function() {
+        var me = this,
+            hadFilters = me.filters.getCount(),
+            grid = me.getGridPanel(),
+            filters = me.createFiltersCollection(),
+            model = grid.store.model,
+            fields = model.prototype.getFieldsMap(),
+            field,
+            filter,
+            state;
+        if (hadFilters) {
+            state = {};
+            me.saveState(null, state);
+        }
+
+        function add(dataIndex, config, filterable) {
+            if (dataIndex && (filterable || config)) {
+                field = fields[dataIndex];
+                filter = {
+                    dataIndex: dataIndex,
+                    type: field.dateFormat === 'Y-m-d H:i:s' ? 'datetime' : ((field && field.getType()) || 'auto')
+                };
+                filter.type = field.dateFormat === 'Y-m-d H:i:s' ? 'datetime' : filter.type;
+                if (Ext.isObject(config)) {
+                    Ext.apply(filter, config);
+                }
+                filters.replace(filter);
+            }
+        }
+        // We start with filters from our config
+        Ext.Array.each(me.filterConfigs, function(filterConfig) {
+            add(filterConfig.dataIndex, filterConfig);
+        });
+        // Then we merge on filters from the columns in the grid. The columns' filters take precedence.
+        Ext.Array.each(grid.columnManager.getColumns(), function(column) {
+            if (column.filterable === false) {
+                filters.removeAtKey(column.dataIndex);
+            } else {
+                add(column.dataIndex, column.filter, column.filterable);
+            }
+        });
+        me.removeAll();
+        if (filters.items) {
+            me.initializeFilters(filters.items);
+        }
+        if (hadFilters) {
+            me.applyState(null, state);
+        }
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/filter/BooleanFilter.js */
+Ext.define('Overrides.ux.grid.filter.BooleanFilter', {
+    override: 'Ext.ux.grid.filter.BooleanFilter',
+    defaultValue: true,
+    yesText: t('Yes'),
+    noText: t('No'),
+    sendIntValue: true,
+    getValue: function() {
+        var me = this;
+        if (me.sendIntValue) {
+            return me.options[0].checked ? 1 : 0;
+        }
+        return me.options[0].checked;
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/filter/DateFilter.js */
+Ext.define('Overrides.ux.grid.filter.DateFilter', {
+    override: 'Ext.ux.grid.filter.DateFilter',
+    beforeText: t('Before'),
+    afterText: t('After'),
+    onText: t('In'),
+    dateFormat: 'Y-m-d',
+    onCheckChange: function(item, checked) {
+        var me = this,
+            picker = item.menu.items.first(),
+            itemId = picker.itemId,
+            values = me.values;
+        if (checked) {
+            values[itemId] = picker.getValue();
+            // deselect "opposite" checkboxes
+            if (itemId == "on") {
+                this.fields['after'].setChecked(false);
+                this.fields['before'].setChecked(false);
+            } else {
+                this.fields['on'].setChecked(false);
+            }
+        } else {
+            delete values[itemId]
+        }
+        me.setActive(me.isActivatable());
+        me.fireEvent('update', me);
+    },
+    onPickerSelect: function(picker, date) {
+        // keep track of the picker value separately because the menu gets destroyed
+        // when columns order changes.  We return this value from getValue() instead
+        // of picker.getValue()
+        picker.up('menu').hide();
+        this.fields[picker.itemId].setChecked(true);
+        // deselect opposite checkboxes
+        if (picker.itemId == "on") {
+            this.fields['after'].setChecked(false);
+            this.fields['before'].setChecked(false);
+        } else {
+            this.fields['on'].setChecked(false);
+        }
+        this.values[picker.itemId] = date;
+        this.fireEvent('update', this);
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/filter/DateTimeFilter.js */
+Ext.define('Overrides.ux.grid.filter.DateTimeFilter', {
+    override: 'Ext.ux.grid.filter.DateTimeFilter',
+    requires: ['Ext.ux.form.field.DateTime'],
+    tipField: t('Please select a date before filter'),
+    /**
+     * @cfg {String} dateFormat
+     * The date format to return when using getValue.
+     * Defaults to 'Y-m-d H:i:s'.
+     */
+    dateFormat: 'Y-m-d H:i:s',
+    /**
+     * @private
+     * Template method that is to initialize the filter and install required menu items.
+     */
+    init: function(config) {
+        var me = this,
+            i, len, item, cfg;
+        Ext.QuickTips.init();
+        me.tip = Ext.create('Ext.tip.ToolTip', {
+            html: me.tipField,
+            anchor: 'bottom'
+        });
+        me.fields = {};
+        for (i = 0, len = me.menuItems.length; i < len; i++) {
+            item = me.menuItems[i];
+            if (item !== '-') {
+                cfg = {
+                    itemId: 'range-' + item,
+                    text: me[item + 'Text'],
+                    menu: Ext.create('Ext.menu.Menu', {
+                        plain: true,
+                        items: [{
+                            xtype: 'datetimefield',
+                            format: me.dateFormat,
+                            itemId: item,
+                            listeners: {
+                                change: me.onFieldChange,
+                                scope: me,
+                                render: function(field) {
+                                    me.tip.setTarget(field.el);
+                                }
+                            }
+                        }]
+                    }),
+                    listeners: {
+                        scope: me,
+                        checkchange: me.onCheckChange
+                    }
+                };
+                item = me.fields[item] = Ext.create('Ext.menu.CheckItem', cfg);
+            }
+            //me.add(item);
+            me.menu.add(item);
+        }
+        me.values = {};
+    },
+    /**
+     * @private
+     * Template method that is to get and return serialized filter data for
+     * transmission to the server.
+     * @return {Object/Array} An object or collection of objects containing
+     * key value pairs representing the current configuration of the filter.
+     */
+    getSerialArgs: function() {
+        var args = [];
+        for (var key in this.fields) {
+            if (this.fields[key].checked) {
+                args.push({
+                    type: 'date',
+                    comparison: this.compareMap[key],
+                    value: Ext.Date.format(this.getFieldValue(key), this.dateFormat)
+                });
+            }
+        }
+        return args;
+    },
+    onCheckChange: function(item, checked) {
+        var me = this,
+            field = item.menu.items.first(),
+            itemId = field.itemId,
+            values = me.values;
+        if (checked) {
+            values[itemId] = field.getValue();
+            // deselect "opposite" checkboxes
+            if (itemId == "on") {
+                this.fields['after'].setChecked(false);
+                this.fields['before'].setChecked(false);
+            } else {
+                this.fields['on'].setChecked(false);
+            }
+        } else {
+            delete values[itemId]
+        }
+        me.setActive(me.isActivatable());
+        me.fireEvent('update', me);
+    },
+    onFieldChange: function(field, date) {
+        // keep track of the field value separately because the menu gets destroyed
+        // when columns order changes.  We return this value from getValue() instead
+        // of field.getValue()
+        if (!field.isValid()) {
+            return;
+        }
+        // field.up('menu').hide();
+        this.fields[field.itemId].setChecked(true);
+        // deselect opposite checkboxes
+        if (field.itemId == "on") {
+            this.fields['after'].setChecked(false);
+            this.fields['before'].setChecked(false);
+        } else {
+            this.fields['on'].setChecked(false);
+        }
+        this.values[field.itemId] = date;
+        this.fireEvent('update', this);
+    },
+    onMenuSelect: function(field, date) {
+        var fields = this.fields,
+            field = this.fields[field.itemId];
+        field.setChecked(true);
+        if (field == fields.on) {
+            fields.before.setChecked(false, true);
+            fields.after.setChecked(false, true);
+        } else {
+            fields.on.setChecked(false, true);
+            if (field == fields.after && this.getFieldValue('before') < date) {
+                fields.before.setChecked(false, true);
+            } else if (field == fields.before && this.getFieldValue('after') > date) {
+                fields.after.setChecked(false, true);
+            }
+        }
+        this.fireEvent('update', this);
+        field.up('menu').hide();
+    },
+    /**
+     * @private
+     * Template method that is to set the value of the filter.
+     * @param {Object} value The value to set the filter
+     * @param {Boolean} preserve true to preserve the checked status
+     * of the other fields.  Defaults to false, unchecking the
+     * other fields
+     */
+    setValue: function(value, preserve) {
+        var key;
+        for (key in this.fields) {
+            if (value[key]) {
+                this.getPicker(key).setValue(value[key]);
+                this.fields[key].setChecked(true);
+            } else if (!preserve) {
+                this.fields[key].setChecked(false);
+            }
+        }
+        this.fireEvent('update', this);
+    },
+    /**
+     * Template method that is to validate the provided Ext.data.Record
+     * against the filters configuration.
+     * @param {Ext.data.Record} record The record to validate
+     * @return {Boolean} true if the record is valid within the bounds
+     * of the filter, false otherwise.
+     */
+    validateRecord: function(record) {
+        var key,
+            fieldValue,
+            val = record.get(this.dataIndex),
+            clearTime = Ext.Date.clearTime;
+        if (!Ext.isDate(val)) {
+            return false;
+        }
+        val = clearTime(val, true).getTime();
+        for (key in this.fields) {
+            if (this.fields[key].checked) {
+                fieldValue = clearTime(this.getFieldValue(key), true).getTime();
+                if (key == 'before' && fieldValue <= val) {
+                    return false;
+                }
+                if (key == 'after' && fieldValue >= val) {
+                    return false;
+                }
+                if (key == 'on' && fieldValue != val) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/filter/StringFilter.js */
+Ext.define('Overrides.ux.grid.filter.StringFilter', {
+    override: 'Ext.ux.grid.filter.StringFilter',
+    emptyText: t('Search...'),
+    startingText: t('Starting with'),
+    endsText: t('Ends with'),
+    containsText: t('Contains'),
+    equalText: t('Equal to'),
+    compareMap: {
+        starting: 'st',
+        ends: 'ed',
+        contains: 'ct',
+        equal: 'eq'
+    },
+    menuItems: ['starting', 'ends', 'contains', '-', 'equal'],
+    menuItemCfgs: {
+        selectOnFocus: true,
+        width: 125
+    },
+    init: function(config) {
+        var me = this,
+            i, len, item, cfg;
+        Ext.applyIf(config, {
+            xtype: 'textfield',
+            enableKeyEvents: true,
+            labelCls: 'ux-rangemenu-icon ' + this.iconCls,
+            hideEmptyLabel: false,
+            labelSeparator: '',
+            labelWidth: 28,
+            listeners: {
+                scope: me,
+                blur: me.onInputKeyUp,
+                keyup: me.onInputKeyUp,
+                el: {
+                    click: function(e) {
+                        e.stopPropagation();
+                    }
+                }
+            }
+        });
+        me.fields = {};
+        for (i = 0, len = me.menuItems.length; i < len; i++) {
+            item = me.menuItems[i];
+            if (item !== '-') {
+                cfg = {
+                    itemId: 'range-' + item,
+                    text: me[item + 'Text'],
+                    menu: Ext.create('Ext.menu.Menu', {
+                        plain: true,
+                        items: [
+                            Ext.apply(config, {
+                                itemId: item
+                            })
+                        ]
+                    }),
+                    listeners: {
+                        scope: me,
+                        checkchange: me.onCheckChange
+                    }
+                };
+                item = me.fields[item] = Ext.create('Ext.menu.CheckItem', cfg);
+            }
+            me.menu.add(item);
+        }
+        me.updateTask = Ext.create('Ext.util.DelayedTask', me.fireUpdate, me);
+    },
+    onCheckChange: function() {
+        this.setActive(this.isActivatable());
+        this.fireEvent('update', this);
+    },
+    onInputKeyUp: function(field, e) {
+        var me = this,
+            type = me.fields[field.itemId];
+        var k = e.getKey();
+        if (e.type !== 'blur' && field.isValid()) {
+            e.stopEvent();
+            return;
+        }
+        type.setChecked(true, me.warnContains && field.itemId === 'contains');
+        if (type == me.fields.equal) {
+            me.fields.starting.setChecked(false, true);
+            me.fields.ends.setChecked(false, true);
+            me.fields.contains.setChecked(false, true);
+        } else {
+            me.fields.equal.setChecked(false, true);
+        }
+        if (me.warnContains && field.itemId === 'contains') {
+            Ext.Msg.show({
+                title: t('Confirm filter'),
+                message: t('The Contains filter searches for the number in any position and cannot use the database index efficiently. In a large call history, this may require scanning many records, take longer, and increase the load on the server. Whenever possible, use Starting with or, preferably, Equal to. Choose Send anyway to run this filter, or Back to review your search.'),
+                buttons: Ext.Msg.OKCANCEL,
+                buttonText: {
+                    ok: t('Send anyway'),
+                    cancel: t('Back')
+                },
+                icon: Ext.Msg.WARNING,
+                fn: function(buttonId) {
+                    if (buttonId !== 'ok') {
+                        type.setChecked(false, true);
+                        field.setValue('');
+                        me.setActive(me.isActivatable(), true);
+                        return;
+                    }
+                    me.onCheckChange();
+                }
+            });
+            return;
+        }
+        this.fireEvent('update', this);
+    },
+    isActivatable: function() {
+        var key;
+        for (key in this.fields) {
+            if (this.fields[key].checked) {
+                return true;
+            }
+        }
+        return false;
+    },
+    getValue: function() {
+        var me = this,
+            key, result = {};
+        for (key in me.fields) {
+            if (me.fields[key].checked) {
+                result[key] = me.getFieldValue(key);
+            }
+        }
+        return result;
+    },
+    getFieldValue: function(item) {
+        return this.getFieldString(item).getValue();
+    },
+    getFieldString: function(item) {
+        return this.fields[item].menu.items.first();
+    },
+    setValue: function(value, preserve) {
+        var me = this,
+            key;
+        for (key in me.fields) {
+            if (value[key]) {
+                me.getFieldString(key).setValue(value[key]);
+                me.fields[key].setChecked(true);
+            } else if (!preserve) {
+                me.fields[key].setChecked(false);
+            }
+        }
+        me.fireEvent('update', this);
+    },
+    getSerialArgs: function() {
+        var me = this,
+            args = [];
+        for (var key in me.fields) {
+            if (me.fields[key].checked) {
+                args.push({
+                    type: 'string',
+                    comparison: me.compareMap[key],
+                    value: me.getFieldValue(key)
+                });
+            }
+        }
+        return args;
+    },
+    validateRecord: function(record) {
+        var me = this,
+            key,
+            val = record.get(me.dataIndex),
+            v,
+            fieldValue;
+        for (key in me.fields) {
+            if (me.fields[key].checked) {
+                v = val.toLowerCase();
+                fieldValue = me.getFieldValue(key).toLowerCase();
+                if (key === 'equal' && v !== fieldValue) {
+                    return false;
+                } else {
+                    if (key === 'starting' && !new RegExp('^' + fieldValue + '.*').test(v)) {
+                        return false;
+                    }
+                    if (key === 'ends' && !new RegExp('^.*' + fieldValue + '$').test(v)) {
+                        return false;
+                    }
+                    if (key === 'contains' && v.indexOf(fieldValue) === -1) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/menu/ListMenu.js */
+Ext.define('Overrides.ux.grid.menu.ListMenu', {
+    override: 'Ext.ux.grid.menu.ListMenu',
+    requires: ['Ext.Template'],
+    loadingText: t('Loading...'),
+    constructor: function(cfg) {
+        var me = this,
+            options,
+            i,
+            len,
+            value;
+        me.selected = [];
+        me.callParent(arguments);
+        // A ListMenu which is completely unconfigured acquires its store from the unique values of its field in the store
+        if (!me.store && !me.options) {
+            me.options = me.grid.store.collect(me.dataIndex, false, true);
+        }
+        if (!me.store && me.options) {
+            options = [];
+            for (i = 0, len = me.options.length; i < len; i++) {
+                value = me.options[i];
+                switch (Ext.typeOf(value)) {
+                    case 'array':
+                        options.push(value);
+                        break;
+                    case 'object':
+                        options.push([value[me.idField], value[me.labelField]]);
+                        break;
+                    default:
+                        if (value != null) {
+                            options.push([value, value]);
+                        }
+                }
+            }
+            me.store = Ext.create('Ext.data.ArrayStore', {
+                fields: [me.idField, me.labelField],
+                data: options,
+                listeners: {
+                    load: me.onLoad,
+                    scope: me
+                }
+            });
+            me.loaded = true;
+            me.autoStore = true;
+        } else {
+            me.add({
+                text: me.loadingText,
+                iconCls: 'loading-indicator'
+            });
+            me.store.on('load', me.onLoad, me);
+            //include
+            if (!me.store.getCount()) {
+                me.store.load();
+            } else {
+                me.onLoad(me.store);
+            }
+        }
+    },
+    onLoad: function(store, records) {
+        var me = this,
+            gid, itemValue, i, len, text,
+            listeners = {
+                checkchange: me.checkChange,
+                scope: me
+            };
+        records = records || store.data.items; // include
+        Ext.suspendLayouts();
+        me.removeAll(true);
+        gid = me.single ? Ext.id() : null;
+        for (i = 0, len = records.length; i < len; i++) {
+            itemValue = records[i].get(me.idField);
+            text = me.labelField.indexOf('{') !== -1 ? Ext.create('Ext.Template', me.labelField).apply(records[i].data) : records[i].get(me.labelField); // include
+            me.add(Ext.create('Ext.menu.CheckItem', {
+                text: text, // changed
+                group: gid,
+                checked: Ext.Array.contains(me.selected, itemValue),
+                hideOnClick: false,
+                value: itemValue,
+                listeners: listeners
+            }));
+        }
+        me.loaded = true;
+        Ext.resumeLayouts(true);
+        me.fireEvent('load', me, records);
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/grid/menu/RangeMenu.js */
+Ext.define('Overrides.ux.grid.menu.RangeMenu', {
+    override: 'Ext.ux.grid.menu.RangeMenu',
+    menuItemCfgs: {
+        emptyText: t('Value'),
+        selectOnFocus: false,
+        width: 155
+    }
+});
+
+;
+/* Source: classic/src/overrides/ux/picker/DateTime.js */
+Ext.define('Overrides.ux.picker.DateTime', {
+    override: 'Ext.ux.picker.DateTime',
+    todayText: t('Now'),
+    timeLabel: t('Time'),
+    selectedUpdate: function(date) {
+        this.callParent([Ext.Date.clearTime(date, true)]);
+    }
+});

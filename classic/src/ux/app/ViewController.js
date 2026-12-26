@@ -418,7 +418,8 @@ Ext.define('Ext.ux.app.ViewController', {
                     idProperty = records.length && records[0].idProperty,
                     filters = me.list.filters.getFilterData();
                 if (destroyType === 'all') {
-                    Ext.apply(filters, me.store.defaultFilter);
+                    // Both the column filters and the search box limit what is listed, so both limit the delete.
+                    filters = filters.concat(me.store.defaultFilter || []);
                     filters = Ext.encode(filters);
                     Ext.Ajax.request({
                         url: me.store.getProxy().api.destroy,

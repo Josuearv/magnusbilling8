@@ -613,6 +613,37 @@ check('a filter by a list of values still works', $picked == [601], json_encode(
 run("DELETE FROM pkg_log WHERE description LIKE '%SQL inject%'");
 run("DELETE FROM pkg_firewall WHERE ip = '127.0.0.1'");
 
+// Filters the way each version of the panel wrote them. One the server does not understand must stop a
+// change: ignoring it turned "these numbers" into every number.
+fixtures();
+$numberStates = function () {
+    return implode(',', db()->createCommand('SELECT CONCAT(id, ":", status) FROM pkg_phonenumber ORDER BY id')->queryColumn());
+};
+foreach ([[603, 61, 3], [604, 61, 0], [605, 62, 3]] as $extra) {
+    insert('pkg_phonenumber', ['id' => $extra[0], 'id_phonebook' => $extra[1], 'number' => '57300000' . $extra[0], 'status' => $extra[2], 'try' => 1]);
+}
+$nested = function ($field, $data) {
+    return json_encode([['field' => $field, 'data' => $data]]);
+};
+$answer = $full->post('phoneNumber/reprocesar', ['filter' => $nested('idPhonebook.name', ['type' => 'string', 'comparison' => 'ct', 'value' => 'pb61'])]);
+check('a filter with its type inside "data" reactivates only what it names', $numberStates() === '601:1,602:2,603:3,604:0,605:3', $numberStates() . ' ' . substr($answer['body'], 0, 150));
+fixtures();
+insert('pkg_phonenumber', ['id' => 603, 'id_phonebook' => 61, 'number' => '57300000603', 'status' => 3, 'try' => 1]);
+$before = $numberStates();
+$unknown = json_encode([['field' => 'status', 'value' => [3]]]);
+$full->post('phoneNumber/reprocesar', ['filter' => $unknown]);
+check('a filter without a type reactivates nothing', $numberStates() === $before, $numberStates());
+$full->post('phoneNumber/save', ['rows' => json_encode(['status' => 0]), 'filter' => $unknown]);
+check('nor changes every number', $numberStates() === $before, $numberStates());
+$full->post('phoneNumber/reprocesar', ['filter' => $nested('idPhonebook.name', ['type' => 'string', 'value' => 'pb61'])]);
+check('nor does a text filter without an operator', $numberStates() === $before, $numberStates());
+$full->post('phoneNumber/destroy', ['filter' => $unknown]);
+check('nor deletes every number', $numberStates() === $before, $numberStates());
+$full->post('phoneNumber/save', ['rows' => json_encode(['status' => 0]), 'filter' => $nested('status', ['type' => 'list', 'value' => [3]])]);
+check('a change by filter touches only the filtered numbers', $numberStates() === '601:2,602:2,603:0', $numberStates());
+$full->post('phoneNumber/destroy', ['filter' => $nested('status', ['type' => 'list', 'value' => [0]])]);
+check('a delete by filter removes only the filtered numbers', $numberStates() === '601:2,602:2', $numberStates());
+
 // Totals and other actions that work on a filter.
 fixtures();
 foreach ([[911, 51, 1], [912, 52, 100]] as $call) {

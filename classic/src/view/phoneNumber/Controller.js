@@ -24,7 +24,8 @@ Ext.define('MBilling.view.phoneNumber.Controller', {
     reprocessar: function(btn) {
         var me = this,
             store = me.list.getStore(),
-            filterData = me.list.filters.getFilterData(),
+            // The numbers listed are the ones that match the column filters and the search box together.
+            filterData = me.list.filters.getFilterData().concat(store.defaultFilter || []),
             filter = filterData.length ? Ext.encode(filterData) : (store.proxy.extraParams.filter || '');
         Ext.Msg.confirm(t('Confirm'), t('Are you sure you want to reprocess and reactivate the numbers?'), function(btnYes) {
             if (btnYes === 'yes') {

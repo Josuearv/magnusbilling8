@@ -643,6 +643,8 @@ class CallController extends Controller
                 return $condition;
             }
 
+            $filter = $this->normalizeFilter($filter);
+
             foreach ($filter as $key => $f) {
                 $isSubSelect = false;
 

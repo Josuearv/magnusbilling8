@@ -1843,6 +1843,40 @@ class BaseController extends CController
         }
     }
 
+    /**
+     * Filters of the request with their type, value and comparison at the first level (some versions of the
+     * panel send them inside "data"). One without a type or an operator the server knows cannot be applied: a list may ignore it, but any
+     * other action would work on every record instead of the filtered ones, so it is refused.
+     */
+    protected function normalizeFilter(array $filter)
+    {
+        $operators = [
+            'date'    => ['eq', 'lt', 'gt'],
+            'numeric' => ['eq', 'lt', 'gt'],
+            'string'  => ['st', 'ed', 'ct', 'eq', 'df'],
+        ];
+
+        foreach ($filter as $f) {
+            if (is_object($f) && ! isset($f->type) && isset($f->data) && is_object($f->data)) {
+                foreach (['type', 'value', 'comparison'] as $name) {
+                    if (! isset($f->$name) && isset($f->data->$name)) {
+                        $f->$name = $f->data->$name;
+                    }
+                }
+            }
+            $type       = is_object($f) && isset($f->type) ? $f->type : null;
+            $comparison = is_object($f) ? ($f->data->comparison ?? $f->comparison ?? null) : null;
+            $usable     = in_array($type, ['boolean', 'list', 'notlist'], true)
+                || (isset($operators[$type]) && in_array($comparison, $operators[$type], true));
+
+            if (! $usable && strtolower((string) $this->actionName) !== 'read') {
+                $this->sendError('Invalid request parameters. Check the submitted values.', [], 400);
+            }
+        }
+
+        return $filter;
+    }
+
     public function createCondition($filter)
     {
         $condition = '1';
@@ -1850,6 +1884,8 @@ class BaseController extends CController
         if (! is_array($filter)) {
             return $condition;
         }
+
+        $filter = $this->normalizeFilter($filter);
 
         foreach ($filter as $key => $f) {
             $isSubSelect = false;
