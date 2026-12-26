@@ -14,6 +14,9 @@ Base de observación: `development` SHA `d628fa158bd95cfb1a5da450c3ddf4d473e6807
 - **[CODIGO/DOC]** `script/build-frontend.mjs` genera bundle/manifiestos; `ia-docs/playbooks/frontend_boot.md` registra incidencias 404/boot.
 - **[PENDIENTE]** comprobar SHA desplegado, asset/version real, consola, fonts y sesión autenticada. El boot mock no valida UX.
 
+- **[CORREGIDO 2026-12-26, P0]** El bundle no incluía 33 archivos de `classic/src/overrides`. Sin `Overrides.ux.grid.FiltersFeature` ni `SearchField`, ninguna lista enviaba bien sus filtros: el reproceso, el cambio masivo y "Borrar todo" con filtro actuaban sobre todos los registros. Se añadieron a `script/frontend-sources.json`, y `build-frontend.mjs` (también con `--check`) falla si falta alguno. Además el servidor rechaza un filtro sin tipo u operador en toda acción que no sea leer. Comprobado en navegador real en Números (menú de columna, buscador y botón Reprocesar); los 91 módulos se abren igual que antes. El resto de filtros no se probó uno por uno.
+- **[LECCIÓN]** Las pruebas de permisos llaman al servidor directamente y no ven lo que envía el panel: un cambio en listas o filtros se prueba con el panel abierto.
+
 ## MB8-BE-003 · Rotación Caller ID (P0 para investigación)
 
 - **[CODIGO]** `protected/commands/MassiveCallBeforeDial.php` contiene una condición que puede elegir un Caller ID aleatorio con cualquier valor no vacío y una consulta sin filtro explícito por propietario.

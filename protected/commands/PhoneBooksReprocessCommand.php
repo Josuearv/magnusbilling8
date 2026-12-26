@@ -48,12 +48,16 @@ class PhoneBooksReprocessCommand extends ConsoleCommand
 
             $criteria = new CDbCriteria;
             $criteria->addInCondition('id_phonebook', $ids_phone_books);
-            $criteria->addCondition('status = 2');
+            // Without daily limits only the numbers that were not reached come back.
+            $renewable = [2];
 
             // Coordinación con Campaign Optimizer: excluir números suspendidos o con cupo agotado
             if (class_exists('CampaignOptimizerConfig')) {
                 $optConfig = CampaignOptimizerConfig::model()->find('id_campaign = :c AND activated = 1', [':c' => (int) $campaign->id]);
                 if ($optConfig && $optConfig->mode === 'ACTIVE') {
+                    // The optimizer caps the calls and failures of each day, so a finished list starts again
+                    // with everything already dialed: also answered (3) and answering machine (5).
+                    $renewable        = [2, 3, 5];
                     $excludedSubquery = "SELECT id_phonenumber FROM pkg_campaign_optimizer_state 
                                          WHERE id_campaign = " . (int) $campaign->id . " 
                                            AND policy_status != 'ELIGIBLE' 
@@ -68,6 +72,8 @@ class PhoneBooksReprocessCommand extends ConsoleCommand
                     $criteria->addCondition("number NOT IN ($canonicalOwnerDailyExhausted)");
                 }
             }
+
+            $criteria->addInCondition('status', $renewable);
 
             PhoneNumber::model()->updateAll(['status' => 1, 'try' => 0], $criteria);
         }
