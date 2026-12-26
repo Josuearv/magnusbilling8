@@ -211,9 +211,10 @@ apt_install libncurses-dev mariadb-server htop sngrep firewalld fail2ban cron rs
 
 configure_pjsip_dns
 
+MB_BRANCH="${1:-${MB_BRANCH:-main}}"
 rm -rf /var/www/html/mbilling
-if ! git clone -b main https://github.com/Josuearv/magnusbilling8.git /var/www/html/mbilling; then
-    echo "Unable to clone MagnusBilling from https://github.com/Josuearv/magnusbilling8.git (branch main)"
+if ! git clone -b "$MB_BRANCH" https://github.com/Josuearv/magnusbilling8.git /var/www/html/mbilling; then
+    echo "Unable to clone MagnusBilling from https://github.com/Josuearv/magnusbilling8.git (branch $MB_BRANCH)"
     exit 1
 fi
 git config --global --add safe.directory /var/www/html/mbilling 2>/dev/null || true
@@ -302,8 +303,8 @@ PHP_MAGNUS_INI="/etc/php/${PHP_VERSION}/mods-available/magnusbilling.ini"
 
 cat > "${PHP_MAGNUS_INI}" <<EOF
 ; MagnusBilling settings
-upload_max_filesize = 3M
-post_max_size = 20M
+upload_max_filesize = 64M
+post_max_size = 64M
 max_execution_time = 90
 max_input_time = 120
 date.timezone = ${PHP_TIMEZONE}
@@ -674,6 +675,7 @@ CRONPATH='/var/spool/cron/crontabs/root'
 
 echo "
 * * * * * php /var/www/html/mbilling/cron.php massivecall
+* * * * * flock -n /tmp/CampaignOptimizer.lock php /var/www/html/mbilling/cron.php CampaignOptimizer
 8 8 * * * php /var/www/html/mbilling/cron.php servicescheck
 * * * * * php /var/www/html/mbilling/cron.php callchart
 1 * * * * php /var/www/html/mbilling/cron.php NotifyClient
@@ -994,13 +996,13 @@ find /etc/asterisk -name "*mbilling*" -exec chmod 660 {} \;
 
 mkdir -p /var/spool/asterisk/outgoing/.magnusbilling-tmp
 chown root:asterisk /var/spool/asterisk/outgoing
-chmod 730 /var/spool/asterisk/outgoing
+chmod 775 /var/spool/asterisk/outgoing
 chown $APACHE_USER:asterisk /var/spool/asterisk/outgoing/.magnusbilling-tmp
 chmod 770 /var/spool/asterisk/outgoing/.magnusbilling-tmp
-chown -R root:$APACHE_USER /usr/local/src/magnus
-chmod -R 730 /usr/local/src/magnus
+chown -R $APACHE_USER:asterisk /usr/local/src/magnus
+chmod -R 775 /usr/local/src/magnus
 chown -R root:asterisk /var/lib/asterisk/moh
-chmod -R 730 /var/lib/asterisk/moh
+chmod -R 775 /var/lib/asterisk/moh
 chown root:asterisk /etc/asterisk/res_config_mysql.conf
 chmod 0640 /etc/asterisk/res_config_mysql.conf
 

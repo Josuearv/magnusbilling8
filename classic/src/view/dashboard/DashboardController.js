@@ -6,36 +6,43 @@ Ext.define('MBilling.view.dashboard.DashboardController', {
     },
     onRenderModule: function() {
         var me = this;
-        if (App.user.isAdmin) {
-            storeStatusSystem = Ext.create('MBilling.store.StatusSystem');
+        if (App && App.user && App.user.isAdmin) {
+            storeStatusSystem = Ext.data.StoreManager.lookup('StatusSystem') || Ext.create('MBilling.store.StatusSystem', { storeId: 'StatusSystem' });
             storeStatusSystem.load({
                 scope: me,
-                callback: function(record) {
-                    me.onUpdateDashboardNetWork(record)
+                callback: function(record, operation, success) {
+                    if (success && record && record.length && record[0]) {
+                        me.onUpdateDashboardNetWork(record);
+                    }
                 }
             });
             setInterval(function() {
                 storeStatusSystem.load({
                     scope: me,
-                    callback: function(record) {
-                        me.onUpdateDashboardNetWork(record)
+                    callback: function(record, operation, success) {
+                        if (success && record && record.length && record[0]) {
+                            me.onUpdateDashboardNetWork(record);
+                        }
                     }
                 });
             }, 10000);
-            storeTrunkChart = Ext.create('MBilling.store.TrunkChart');
+
+            storeTrunkChart = Ext.data.StoreManager.lookup('TrunkChart') || Ext.create('MBilling.store.TrunkChart', { storeId: 'TrunkChart' });
             storeTrunkChart.load({
                 scope: me,
-                callback: function(record) {
-                    if (record[0]) {
-                        me.onUpdateDashboardTrunk(record)
+                callback: function(record, operation, success) {
+                    if (success && record && record.length) {
+                        me.onUpdateDashboardTrunk(record);
                     }
                 }
             });
             setInterval(function() {
                 storeTrunkChart.load({
                     scope: me,
-                    callback: function(record) {
-                        me.onUpdateDashboardTrunk(record)
+                    callback: function(record, operation, success) {
+                        if (success && record && record.length) {
+                            me.onUpdateDashboardTrunk(record);
+                        }
                     }
                 });
             }, 30000);
@@ -43,52 +50,202 @@ Ext.define('MBilling.view.dashboard.DashboardController', {
     },
     onUpdateDashboardTrunk: function(record) {
         var me = this;
-        trunkDetails = '<div class="services-text">' + t('Trunk chart') + '</div>' + '<div class="services-legend">';
-        if (record[0]) {
-            avarege = (record[0].data.sessionbill * 100) / record[0].data.sumsessionbill;
-            me.lookupReference('trunkDashboardFields').items.items[0].update('<div class="left-aligned-div">' + record[0].data.idTrunktrunkcode + '</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
-            me.lookupReference('trunkDashboardFields').items.items[1].setValue(avarege / 100);
-            trunkDetails += '<span><div class="legend-trunk1"></div>' + record[0].data.idTrunktrunkcode + '</span>';
+        var emptyRef = me.lookupReference('trunkEmptyState'),
+            chartsRef = me.lookupReference('trunkChartsContainer'),
+            fieldsRef = me.lookupReference('trunkDashboardFields');
+
+        var firstData = (record && record.length && record[0] && record[0].data) ? record[0].data : null,
+            sumsessionbill = firstData ? (parseFloat(firstData.sumsessionbill) || 0) : 0,
+            sumnbcall = firstData ? (parseFloat(firstData.sumnbcall) || 0) : 0,
+            hasTrunkTraffic = firstData && (sumsessionbill > 0 || sumnbcall > 0 || (parseFloat(firstData.nbcall) || 0) > 0);
+
+        if (!hasTrunkTraffic) {
+            if (emptyRef) emptyRef.show();
+            if (chartsRef) chartsRef.hide();
+            if (fieldsRef) fieldsRef.hide();
+            return;
         }
-        if (record[1]) {
-            avarege = (record[1].data.sessionbill * 100) / record[0].data.sumsessionbill;
-            me.lookupReference('trunkDashboardFields').items.items[2].update('<div class="left-aligned-div">' + record[1].data.idTrunktrunkcode + '</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
-            me.lookupReference('trunkDashboardFields').items.items[3].setValue(avarege / 100);
-            trunkDetails += '<span><div class="legend-trunk2"></div>' + record[1].data.idTrunktrunkcode + '</span>';
+
+        if (emptyRef) emptyRef.hide();
+        if (chartsRef) chartsRef.show();
+        if (fieldsRef) fieldsRef.show();
+
+        if (!fieldsRef || !fieldsRef.items || !fieldsRef.items.items) {
+            return;
         }
-        if (record[2]) {
-            avarege = (record[2].data.sessionbill * 100) / record[0].data.sumsessionbill;
-            me.lookupReference('trunkDashboardFields').items.items[4].update('<div class="left-aligned-div">' + record[2].data.idTrunktrunkcode + '</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
-            me.lookupReference('trunkDashboardFields').items.items[5].setValue(avarege / 100);
-            trunkDetails += '<span><div class="legend-trunk3"></div>' + record[2].data.idTrunktrunkcode + '</span>';
+        if (sumnbcall <= 0) {
+            for (var k = 0; k < record.length; k++) {
+                if (record[k] && record[k].data) {
+                    sumnbcall += (parseFloat(record[k].data.nbcall) || 0);
+                }
+            }
         }
-        trunkDetails += '<div>';
-        me.lookupReference('trunkDashboardFields').items.items[6].update(trunkDetails);
+        var trunkDetails = '<div class="services-text">' + t('Trunk chart') + '</div><div class="services-legend">',
+            avarege = 0,
+            computeShare = function(row) {
+                if (!row) return 0;
+                if (sumsessionbill > 0) {
+                    return ((parseFloat(row.sessionbill) || 0) * 100) / sumsessionbill;
+                }
+                if (sumnbcall > 0) {
+                    return ((parseFloat(row.nbcall) || 0) * 100) / sumnbcall;
+                }
+                return 0;
+            };
+
+        if (record[0] && record[0].data && fieldsRef.items.items[0] && fieldsRef.items.items[1]) {
+            avarege = computeShare(record[0].data);
+            fieldsRef.items.items[0].update('<div class="left-aligned-div">' + (record[0].data.idTrunktrunkcode || '') + ' (' + (record[0].data.nbcall || 0) + ')</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
+            if (typeof fieldsRef.items.items[1].setValue === 'function') {
+                fieldsRef.items.items[1].setValue(avarege / 100);
+            }
+            trunkDetails += '<span><div class="legend-trunk1"></div>' + (record[0].data.idTrunktrunkcode || '') + '</span>';
+        }
+        if (record[1] && record[1].data && fieldsRef.items.items[2] && fieldsRef.items.items[3]) {
+            avarege = computeShare(record[1].data);
+            fieldsRef.items.items[2].update('<div class="left-aligned-div">' + (record[1].data.idTrunktrunkcode || '') + ' (' + (record[1].data.nbcall || 0) + ')</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
+            if (typeof fieldsRef.items.items[3].setValue === 'function') {
+                fieldsRef.items.items[3].setValue(avarege / 100);
+            }
+            trunkDetails += '<span><div class="legend-trunk2"></div>' + (record[1].data.idTrunktrunkcode || '') + '</span>';
+        }
+        if (record[2] && record[2].data && fieldsRef.items.items[4] && fieldsRef.items.items[5]) {
+            avarege = computeShare(record[2].data);
+            fieldsRef.items.items[4].update('<div class="left-aligned-div">' + (record[2].data.idTrunktrunkcode || '') + ' (' + (record[2].data.nbcall || 0) + ')</div><div class="right-aligned-div">' + avarege.toFixed(2) + '%</div>');
+            if (typeof fieldsRef.items.items[5].setValue === 'function') {
+                fieldsRef.items.items[5].setValue(avarege / 100);
+            }
+            trunkDetails += '<span><div class="legend-trunk3"></div>' + (record[2].data.idTrunktrunkcode || '') + '</span>';
+        }
+        trunkDetails += '</div>';
+        if (fieldsRef.items.items[6]) {
+            fieldsRef.items.items[6].update(trunkDetails);
+        }
     },
     onUpdateDashboardNetWork: function(record) {
         var me = this;
-        //cpu
-        me.lookupReference('cpuMediaUso').update('<span class="x-fa fa-hdd-o "> &nbsp;' + t('CPU actual usage') + ': ' + record[0].data.cpuPercent + '% </span> &nbsp;&nbsp;&nbsp;&nbsp;<span class="x-fa fa-hdd-o" style="text-align: right;"> ' + t('Load Average') + ': ' + record[0].data.cpuMediaUso + '%</span>');
-        me.lookupReference('cpuPercent').setValue(record[0].data.cpuPercent / 100);
-        if (record[0].data.disk_perc > 90) {
-            me.lookupReference('diskFree').update('<span class="x-fa fa-server"><font color=red>&nbsp; <b>Disk Avail ' + record[0].data.disk_free + 'G. ' + record[0].data.disk_perc + '% USED</b></font></span>');
-        } else {
-            me.lookupReference('diskFree').update('<span class="x-fa fa-server">&nbsp; Disk Avail ' + record[0].data.disk_free + 'G</span>');
+        var recordLatest = (record && record.length) ? (record[record.length - 1] || record[0]) : null;
+        if (!recordLatest || !recordLatest.data) {
+            return;
         }
-        me.lookupReference('diskPerc').setValue(record[0].data.disk_perc / 100);
-        //memory
-        me.lookupReference('memTotal').update(record[0].data.memTotal + '&nbsp;GB ');
-        me.lookupReference('memUsed').update(record[0].data.memUsed + '&nbsp;GB ');
-        me.lookupReference('uptime').update(record[0].data.uptime);
-        //
-        imageContainerHeight = me.lookupReference('totalusersdiv').height;
-        userstpl = '<div class="weather-image-container" style="height: ' + imageContainerHeight + 'px;"><img src="resources/images/icons/users-icon.png" style="height: ' + imageContainerHeight * 0.6 + 'px;" alt="' + t('Active users') + '"/></div>' + '<div class="weather-details-container">' + '<div>' + record[0].data.totalActiveUsers + '</div>' + '<div>' + t('Active users') + '</div>' + '</div>'
-        me.lookupReference('totalusersdiv').update(userstpl);
-        userstpl = '<div class="weather-image-container" style="height: ' + imageContainerHeight + 'px;"><img src="resources/images/icons/profit-icon.png" style="height: ' + imageContainerHeight * 0.6 + 'px;" alt="' + t('Month profit') + '"/></div>' + '<div class="weather-details-container">' + ' <div>' + App.user.currency + ' ' + record[0].data.monthprofit + '</div>' + '<div>' + t('Month profit') + '</div>' + '</div>'
-        me.lookupReference('monthprofitdiv').update(userstpl);
-        userstpl = '<div class="weather-image-container" style="height: ' + imageContainerHeight + 'px;"><img src="resources/images/icons/calls-icon.png" style="height: ' + imageContainerHeight * 0.6 + 'px;" alt="' + t('Today peak') + '"/></div>' + '<div class="weather-details-container">' + ' <div>' + ' ' + record[0].data.maximumcc + '</div>' + '<div>' + t('Today peak') + '</div>' + '</div>'
-        me.lookupReference('maximumcc').update(userstpl);
-        userstpl = '<div class="weather-image-container" style="height: ' + imageContainerHeight + 'px;"><img src="resources/images/icons/profit-icon.png" style="height: ' + imageContainerHeight * 0.6 + 'px;" alt="' + t('Month refill') + '"/></div>' + '<div class="weather-details-container">' + ' <div>' + App.user.currency + ' ' + record[0].data.monthRefill + '</div>' + '<div>' + t('Month refill') + '</div>' + '</div>'
-        me.lookupReference('totalrefill').update(userstpl);
+
+        var data = recordLatest.data,
+            cpuPercent = typeof data.cpuPercent === 'number' ? data.cpuPercent : (parseFloat(data.cpuPercent) || 0),
+            cpuLoad = typeof data.cpuMediaUso === 'number' ? data.cpuMediaUso : (parseFloat(data.cpuMediaUso) || 0),
+            diskPerc = typeof data.disk_perc === 'number' ? data.disk_perc : (parseFloat(data.disk_perc) || 0),
+            diskFree = typeof data.disk_free === 'number' ? data.disk_free : (parseFloat(data.disk_free) || 0),
+            memTotal = data.memTotal != null ? data.memTotal : 0,
+            memUsed = data.memUsed != null ? data.memUsed : 0,
+            uptime = data.uptime || '',
+            totalUsers = data.totalActiveUsers != null ? data.totalActiveUsers : 0,
+            maxCC = data.maximumcc != null ? data.maximumcc : 'CC 0 | CPS 0',
+            rawCurrency = (App && App.user && App.user.currency) || '$',
+            currency = (rawCurrency.length <= 4) ? rawCurrency.toUpperCase() : rawCurrency,
+            monthProfit = data.monthprofit != null ? data.monthprofit : '0.00',
+            monthRefill = data.monthRefill != null ? data.monthRefill : '0.00',
+            refEl;
+
+        // CPU Usage
+        refEl = me.lookupReference('cpuMediaUso');
+        if (refEl) {
+            refEl.update(
+                '<div class="mb-hw-row">' +
+                '<span class="mb-hw-label"><i class="x-fa fa-microchip text-primary"></i> ' + t('CPU actual usage') + '</span>' +
+                '<span class="mb-hw-val"><span class="mb-hw-badge mb-hw-badge-cpu">' + cpuPercent + '%</span> <small class="text-muted">(' + t('Load') + ': ' + cpuLoad + '%)</small></span>' +
+                '</div>'
+            );
+        }
+        refEl = me.lookupReference('cpuPercent');
+        if (refEl && typeof refEl.setValue === 'function') {
+            refEl.setValue(cpuPercent / 100);
+            if (typeof refEl.updateText === 'function') {
+                refEl.updateText('');
+            }
+        }
+
+        // Disk Usage
+        refEl = me.lookupReference('diskFree');
+        if (refEl) {
+            refEl.update(
+                '<div class="mb-hw-row">' +
+                '<span class="mb-hw-label"><i class="x-fa fa-database text-info"></i> ' + t('Disk space') + '</span>' +
+                '<span class="mb-hw-val">' + (diskPerc > 90 ? '<span class="mb-badge mb-badge-danger">' + diskPerc + '% ' + t('USED') + '</span> ' : '<span class="mb-hw-badge mb-hw-badge-disk">' + diskPerc + '%</span> ') + '<small class="text-muted">(' + diskFree + ' GB ' + t('Free') + ')</small></span>' +
+                '</div>'
+            );
+        }
+        refEl = me.lookupReference('diskPerc');
+        if (refEl && typeof refEl.setValue === 'function') {
+            refEl.setValue(diskPerc / 100);
+            if (typeof refEl.updateText === 'function') {
+                refEl.updateText('');
+            }
+        }
+
+        // Memory & Uptime
+        refEl = me.lookupReference('memTotal');
+        if (refEl) {
+            refEl.update(memTotal ? ((memTotal + '').indexOf('GB') !== -1 ? memTotal : (memTotal + ' GB')) : '-');
+        }
+        refEl = me.lookupReference('memUsed');
+        if (refEl) {
+            refEl.update(memUsed ? ((memUsed + '').indexOf('GB') !== -1 ? memUsed : (memUsed + ' GB')) : '-');
+        }
+        refEl = me.lookupReference('uptime');
+        if (refEl) {
+            refEl.update(uptime || '-');
+        }
+
+        // Modern KPI Badges with vector FontAwesome icons and SaaS pastel badges
+        refEl = me.lookupReference('totalusersdiv');
+        if (refEl) {
+            refEl.update(
+                '<div class="weather-image-container kpi-badge-users">' +
+                '<i class="x-fa fa-users weather-kpi-icon"></i>' +
+                '</div>' +
+                '<div class="weather-details-container">' +
+                '<div class="weather-kpi-value">' + totalUsers + '</div>' +
+                '<div class="weather-kpi-label">' + t('Active users') + '</div>' +
+                '</div>'
+            );
+        }
+
+        refEl = me.lookupReference('maximumcc');
+        if (refEl) {
+            refEl.update(
+                '<div class="weather-image-container kpi-badge-calls">' +
+                '<i class="x-fa fa-headphones weather-kpi-icon"></i>' +
+                '</div>' +
+                '<div class="weather-details-container">' +
+                '<div class="weather-kpi-value">' + maxCC + '</div>' +
+                '<div class="weather-kpi-label">' + t('Today peak') + '</div>' +
+                '</div>'
+            );
+        }
+
+        refEl = me.lookupReference('monthprofitdiv');
+        if (refEl) {
+            refEl.update(
+                '<div class="weather-image-container kpi-badge-profit">' +
+                '<i class="x-fa fa-line-chart weather-kpi-icon"></i>' +
+                '</div>' +
+                '<div class="weather-details-container">' +
+                '<div class="weather-kpi-value">' + currency + ' ' + monthProfit + '</div>' +
+                '<div class="weather-kpi-label">' + t('Month profit') + '</div>' +
+                '</div>'
+            );
+        }
+
+        refEl = me.lookupReference('totalrefill');
+        if (refEl) {
+            refEl.update(
+                '<div class="weather-image-container kpi-badge-refill">' +
+                '<i class="x-fa fa-credit-card weather-kpi-icon"></i>' +
+                '</div>' +
+                '<div class="weather-details-container">' +
+                '<div class="weather-kpi-value">' + currency + ' ' + monthRefill + '</div>' +
+                '<div class="weather-kpi-label">' + t('Month refill') + '</div>' +
+                '</div>'
+            );
+        }
     }
 });

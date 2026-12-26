@@ -20,9 +20,28 @@
  */
 class sqlInject
 {
+    /** Conditions the application wrote itself, see trust(). */
+    private static $trusted = [];
+
+    /**
+     * Declares a condition that the application appends to a filter by itself, such as the limit of an
+     * administrator restricted to some groups. It is written in the code with bound parameters and
+     * never built from request data, so sanitize() does not take its subquery for an attack.
+     */
+    public static function trust($condition)
+    {
+        if (is_string($condition) && $condition !== '' && ! in_array($condition, self::$trusted, true)) {
+            self::$trusted[] = $condition;
+        }
+    }
 
     public static function sanitize($src)
     {
+        if (is_string($src) && self::$trusted) {
+            // Only the exact text is set aside; anything around it is still checked.
+            $src = str_replace(self::$trusted, ' 1 = 1 ', $src);
+        }
+
         $codes = [
             'UPDATE ',
             'SELECT ',

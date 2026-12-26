@@ -41,15 +41,10 @@ class PhoneNumberController extends Controller
         parent::init();
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** A number belongs to the owner of its phonebook. */
+    protected function limitedAdminCondition()
     {
-        if (Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true) {
-            $this->join .= ' JOIN pkg_user b ON g.id_user = b.id';
-            $this->filter .= " AND b.id_group IN (SELECT gug.id_group
-                                FROM pkg_group_user_group gug
-                                WHERE gug.id_group_user = :idgA0)";
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
-        }
+        return 't.id_phonebook IN (SELECT pb.id FROM pkg_phonebook pb WHERE ' . CampaignAccess::ownerCondition('pb.id_user') . ')';
     }
 
     public function extraFilterCustomAgent($filter)
@@ -207,41 +202,83 @@ class PhoneNumberController extends Controller
         return [['key' => 'id_phonebook', 'value' => $values['id_phonebook']]];
     }
 
+    /**
+     * Which numbers a manual reprocess may reactivate, on top of the grid filter.
+     * Returns null when there is no filter: reprocessing every visible number is refused.
+     * Without a status filter only pending numbers (2) are touched; with one, the
+     * chosen statuses are respected except restricted numbers (4).
+     */
+    public static function reprocessScope($decodedFilter)
+    {
+        if (! is_array($decodedFilter) || count($decodedFilter) === 0) {
+            return null;
+        }
+
+        $hasField = false;
+        foreach ($decodedFilter as $f) {
+            $field = is_object($f) && isset($f->field) ? trim((string) $f->field) : '';
+            if ($field === 'status' || $field === 't.status') {
+                return 't.status != 4';
+            }
+            $hasField = $hasField || $field !== '';
+        }
+
+        return $hasField ? 't.status = 2' : null;
+    }
+
     public function actionReprocesar()
     {
         $module = $this->instanceModel->getModule();
 
-        if ( ! AccessManager::getInstance($module)->canUpdate()) {
+        if (! AccessManager::getInstance($module)->canUpdate()) {
             header('HTTP/1.0 401 Unauthorized');
             $this->sendError('Access denied for module "{module}".', ['{module}' => $module]);
         }
 
-        # recebe os parametros para o filtro
-        if (isset($_POST['filter']) && strlen($_POST['filter']) > 5) {
-            $filter = $_POST['filter'];
-        } else {
-            echo json_encode([
-                $this->nameSuccess => false,
-                $this->nameMsg     => 'Por favor realizar um filtro para reprocesar',
-            ]);
-            exit;
-        }
-        $filter = $filter ? $this->createCondition(json_decode($filter)) : '';
+        $rawFilter = isset($_POST['filter']) ? trim((string) $_POST['filter']) : '';
+        $decoded   = $rawFilter !== '' ? json_decode($rawFilter) : null;
+        $scope     = self::reprocessScope($decoded);
 
-        if ( ! isset($this->relationFilter['idPhonebook'])) {
+        if ($scope === null) {
             echo json_encode([
                 $this->nameSuccess => false,
-                $this->nameMsg     => 'Por favor filtre uma agenda para reprocesar',
+                $this->nameMsg     => Yii::t('zii', 'Please apply a filter before reprocessing.'),
             ]);
             exit;
         }
 
-        $this->abstractModel->reprocess($this->relationFilter, $this->paramsFilter);
+        $condition = '(' . $this->createCondition($decoded) . ') AND ' . $scope;
+
+        $this->filter = $this->extraFilter($condition);
+
+        $joinSql = ' JOIN pkg_phonebook idPhonebook ON t.id_phonebook = idPhonebook.id ';
+        $where   = $this->filter ?: '1=1';
+        if (isset($this->relationFilter['idPhonebook']['condition']) && $this->relationFilter['idPhonebook']['condition'] !== '') {
+            $where .= ' AND (' . $this->relationFilter['idPhonebook']['condition'] . ')';
+        }
+
+        // Un administrador limitado solo reprocesa agendas de los clientes de sus grupos.
+        $limitedGroup = CampaignAccess::limitedAdminGroup();
+        if ($limitedGroup !== null) {
+            $where .= ' AND ' . CampaignAccess::ownerCondition('idPhonebook.id_user');
+        }
+
+        $sql     = "UPDATE pkg_phonenumber t {$joinSql} SET t.status = 1, t.try = 0 WHERE {$where}";
+        $command = Yii::app()->db->createCommand($sql);
+        if ($limitedGroup !== null) {
+            $command->bindValue(':idgA0', $limitedGroup, PDO::PARAM_INT);
+        }
+        if (is_array($this->paramsFilter)) {
+            foreach ($this->paramsFilter as $key => $value) {
+                $paramKey = strpos($key, ':') === 0 ? $key : ':' . $key;
+                $command->bindValue($paramKey, $value, PDO::PARAM_STR);
+            }
+        }
+        $affected = $command->execute();
 
         echo json_encode([
             $this->nameSuccess => true,
-            $this->nameMsg     => 'Números atualizados com successo',
+            $this->nameMsg     => Yii::t('zii', 'Records updated with success.') . " ({$affected})",
         ]);
-
     }
 }

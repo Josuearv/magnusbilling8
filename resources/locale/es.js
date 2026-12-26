@@ -14,6 +14,9 @@
  * 2026
  */
 Locale.load({
+    'Please save the campaign first.': 'Primero guarde la campaña.',
+    'Error checking campaign': 'Error al verificar la campaña.',
+    "Unable to start MagnusBilling. Reload the page or contact the administrator.": "No se pudo iniciar MagnusBilling. Recargue la página o contacte al administrador.",
     'Endpoint Details': 'Detalles del endpoint',
     "Invalid request parameters. Check the submitted values.": "Parámetros de solicitud no válidos. Revise los valores enviados.",
     "Access denied for module \"{module}\".": "Acceso denegado al módulo \"{module}\".",
@@ -334,7 +337,8 @@ Locale.load({
     'Delete': 'Eliminar',
     'Delete audios': 'Apagar audios',
     'Delete musiconhold': 'Delete musiconhold',
-    'Delimiter': 'Delimitar',
+    'Delimiter': 'Separador',
+    'Auto-detect': 'Detectar automáticamente',
     'Deny': 'Denegar',
     'Description': 'Descripción',
     'Description or SMS Text': 'Descripción o texto SMS',
@@ -1286,4 +1290,9 @@ Locale.load({
     'Starting SIP capture': 'Iniciando captura SIP',
     'The SIP capture could not be started.': 'No se pudo iniciar la captura SIP.',
     'The SIP capture status could not be read.': 'No se pudo consultar el estado de la captura SIP.',
+    'Great to see you here': '¡Qué bueno verte por aquí!',
+    "Let's get you signed in. Enter your credentials to continue.": 'Inicie sesión en su cuenta. Ingrese sus credenciales para continuar.',
+    'Sign In': 'Iniciar Sesión',
+    'Forgot Password?': '¿Olvidaste tu contraseña?',
+    'New here?': '¿Nuevo aquí?',
 });

@@ -103,14 +103,10 @@ class UserController extends Controller
         parent::init();
     }
 
-    public function applyFilterToLimitedAdmin()
+    /** Users are limited by their own group. */
+    protected function limitedAdminCondition()
     {
-        if (Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true) {
-            $this->filter .= " AND t.id_group IN (SELECT gug.id_group
-                                FROM pkg_group_user_group gug
-                                WHERE gug.id_group_user = :idgA0)";
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
-        }
+        return CampaignAccess::groupCondition('t.id_group');
     }
 
     public function checkAgentEdit($values)

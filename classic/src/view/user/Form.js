@@ -34,7 +34,7 @@ Ext.define('MBilling.view.user.Form', {
                     plugins: 'markallowblank',
                     allowBlank: false,
                     anchor: '100%',
-                    enableKeyEvents: true
+                    margin: '0 0 6 0'
                 }
             },
             items: [{
@@ -135,7 +135,7 @@ Ext.define('MBilling.view.user.Form', {
                     plugins: 'markallowblank',
                     allowBlank: false,
                     anchor: '100%',
-                    enableKeyEvents: true,
+                    margin: '0 0 6 0',
                     labelWidth: 145
                 },
                 title: t('Personal data'),
@@ -153,12 +153,12 @@ Ext.define('MBilling.view.user.Form', {
                     name: 'commercial_name',
                     fieldLabel: t('Commercial name'),
                     allowBlank: true,
-                    hidden: App.user.base_country = !'BRL'
+                    hidden: App.user.base_country !== 'BRL'
                 }, {
                     name: 'state_number',
                     fieldLabel: t('State number'),
                     allowBlank: true,
-                    hidden: App.user.base_country = !'BRL'
+                    hidden: App.user.base_country !== 'BRL'
                 }, {
                     name: 'lastname',
                     fieldLabel: t('Last name'),
@@ -299,7 +299,7 @@ Ext.define('MBilling.view.user.Form', {
                     plugins: 'markallowblank',
                     allowBlank: false,
                     anchor: '100%',
-                    enableKeyEvents: true,
+                    margin: '0 0 6 0',
                     labelWidth: 145
                 },
                 items: [{

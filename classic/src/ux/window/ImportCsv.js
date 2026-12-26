@@ -11,9 +11,9 @@ Ext.define('Ext.ux.window.ImportCsv', {
     layout: 'fit',
     iconCls: 'icon-import-csv',
     title: t('Import CSV'),
-    width: 400,
-    height: window.isThemeTriton ? 220 : 175,
-    labelWidthFields: 75,
+    width: 480,
+    height: 280,
+    labelWidthFields: 100,
     htmlTipInfo: '',
     fieldsImport: [],
     listeners: {
@@ -23,25 +23,63 @@ Ext.define('Ext.ux.window.ImportCsv', {
     },
     initComponent: function() {
         var me = this,
-            fieldsImport = Ext.Array.merge(me.fieldsImport, [{
-                xtype: 'uploadfield',
-                fieldLabel: t('File CSV'),
-                htmlTipInfo: me.htmlTipInfo
-            }]);
+            delimiterField = {
+                xtype: 'combobox',
+                name: 'delimiter',
+                fieldLabel: t('Delimiter'),
+                editable: false,
+                displayField: 'name',
+                valueField: 'value',
+                value: 'auto',
+                store: Ext.create('Ext.data.Store', {
+                    fields: ['value', 'name'],
+                    data: [
+                        { value: 'auto', name: (t('Auto-detect') || 'Auto') + ' (; / ,)' },
+                        { value: ';',    name: (t('Semicolon') || 'Punto y coma') + ' (;)' },
+                        { value: ',',    name: (t('Comma') || 'Coma') + ' (,)' }
+                    ]
+                })
+            },
+            fieldsImport = Ext.Array.merge(me.fieldsImport, [
+                delimiterField,
+                {
+                    xtype: 'uploadfield',
+                    fieldLabel: t('File CSV'),
+                    buttonText: t('Browse'),
+                    htmlTipInfo: me.htmlTipInfo,
+                    maxSize: (window.uploadFaxFilesizeBytes && parseInt(window.uploadFaxFilesizeBytes) >= 33554432)
+                        ? parseInt(window.uploadFaxFilesizeBytes)
+                        : 33554432
+                }
+            ]);
         me.items = [{
             xtype: 'form',
-            bodyPadding: 5,
-            labelWidthFields: me.labelWidthFields,
+            bodyPadding: '16 20',
+            defaults: {
+                anchor: '100%',
+                labelWidth: me.labelWidthFields,
+                margin: '0 0 10 0'
+            },
             items: fieldsImport
         }];
-        me.title = me.title + (me.titleModule ? ' - ' + me.titleModule : '');
+        if (!me.title || me.title === '') {
+            me.title = t('Import CSV') + (me.titleModule ? ' - ' + me.titleModule : '');
+        }
         me.bbar = [{
             xtype: 'tbtext',
-            text: t('Max size file') + ' ' + window.uploadFaxFilesize
+            cls: 'mb-modal-filesize-hint',
+            text: t('Max size file') + ': ' + (window.uploadFaxFilesize || '32M')
         }, '->', {
-            iconCls: 'icon-import-csv',
+            text: t('Cancel'),
+            cls: 'mb-btn-secondary',
+            iconCls: 'icon-cancel',
+            handler: function() {
+                me.close();
+            }
+        }, {
             text: t('Import'),
-            width: 150,
+            cls: 'mb-btn-primary',
+            iconCls: 'icon-import-csv',
             scope: me,
             handler: me.onImport
         }];
@@ -68,15 +106,20 @@ Ext.define('Ext.ux.window.ImportCsv', {
                 me.close();
             },
             failure: function(form, action) {
-                if (Ext.isObject(action.response)) {
-                    var obj = Ext.decode(action.response.responseText);
-                    Ext.ux.Alert.alert(t('Error'), t(obj.errors), 'error');
-                } else {
-                    Ext.ux.Alert.alert(t('Error'), t(action.response.responseText), 'error', true, false);
+                var errorMsg = t('Unknown error');
+                if (action && action.result && (action.result.errors || action.result.msg)) {
+                    errorMsg = action.result.errors || action.result.msg;
+                } else if (action && action.response && action.response.responseText) {
+                    try {
+                        var obj = Ext.decode(action.response.responseText);
+                        errorMsg = obj.errors || obj.msg || action.response.responseText;
+                    } catch (e) {
+                        errorMsg = action.response.responseText;
+                    }
                 }
+                Ext.ux.Alert.alert(t('Error'), t(errorMsg), 'error');
                 btn.enable();
                 me.list.setLoading(false);
-                me.close();
             }
         });
     }

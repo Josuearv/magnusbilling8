@@ -6,16 +6,17 @@
  */
 Ext.define('MBilling.view.main.Login', {
     extend: 'Ext.window.Window',
-    requires: ['MBilling.view.main.ForgetPassword', 'MBilling.view.main.Signup'],
+    requires: ['MBilling.view.main.ForgetPassword', 'MBilling.view.main.Signup', 'MBilling.view.main.LoginController'],
     xtype: 'login',
     controller: 'login',
-    cls: window.isMac ? 'auth-locked-window mb-mac-login-window' : (window.isDesktop === true ? 'auth-locked-window mb-windows-login-window' : 'auth-locked-window'),
+    cls: window.isMac ? 'auth-locked-window mb-mac-login-window' : 'auth-locked-window mb-windows-login-window mb-modern-login-window',
     closable: false,
     resizable: false,
     autoShow: true,
     titleAlign: 'center',
     maximized: true,
     modal: true,
+    header: false,
     layout: {
         type: 'vbox',
         align: 'center',
@@ -24,7 +25,7 @@ Ext.define('MBilling.view.main.Login', {
     initComponent: function () {
         var me = this,
             isMac = window.isMac === true,
-            isWindows = window.isDesktop === true && window.isMac !== true,
+            isWindows = !isMac,
             customName = me.getCustomWindowValue(window.cn),
             customLogo = me.getCustomLogoPath(window.cl),
             loginItems = [];
@@ -33,7 +34,7 @@ Ext.define('MBilling.view.main.Login', {
         } else {
             var productName = window.agentTitle || 'MagnusBilling';
         }
-        if ((isMac || isWindows) && customName) {
+        if (customName) {
             productName = customName;
         }
         if (window.productCustom) {
@@ -41,25 +42,22 @@ Ext.define('MBilling.view.main.Login', {
         } else {
             var windowsProductName = window.agentTitle || t('MagnusBilling System');
         }
-        if ((isMac || isWindows) && customName) {
+        if (customName) {
             windowsProductName = customName;
         }
 
         if (window.logoCustom) {
             var loginLogo = window.logoCustom;
         } else {
-            var loginLogo = window.agentTitle ? 'resources/images/logo_custom_' + window.agentId + '.png' : 'resources/images/loading.gif';
+            var loginLogo = window.agentTitle ? 'resources/images/logo_custom_' + window.agentId + '.png' : 'resources/images/logo.png';
         }
-        if ((isMac || isWindows) && customLogo) {
+        if (customLogo) {
             loginLogo = customLogo;
         }
 
-
-        me.cls = isMac ? 'auth-locked-window mb-mac-login-window' : (isWindows ? 'auth-locked-window mb-windows-login-window' : 'auth-locked-window');
+        me.cls = isMac ? 'auth-locked-window mb-mac-login-window' : 'auth-locked-window mb-windows-login-window mb-modern-login-window';
         me.title = window.loginheader ? window.loginheader : t("Log in");
-        if (isMac || isWindows) {
-            me.header = false;
-        }
+        me.header = false;
         if (isMac) {
             loginItems.push({
                 xtype: 'component',
@@ -69,75 +67,129 @@ Ext.define('MBilling.view.main.Login', {
                     '<span class="x-fa fa-cloud"></span>') + '</div>' +
                     '<div class="mb-mac-login-product">' + Ext.String.htmlEncode(productName) + '</div>'
             });
-        } else if (isWindows) {
+        } else {
             loginItems.push({
                 xtype: 'component',
-                cls: 'mb-windows-login-brand',
-                html: '<img class="mb-windows-login-logo" src="' + Ext.String.htmlEncode(loginLogo) + '" alt="" width="32" height="32" ' +
-                    'style="display:block;width:32px!important;height:32px!important;max-width:32px!important;max-height:32px!important;object-fit:contain;" />' +
-                    '<div class="mb-windows-login-product">' + Ext.String.htmlEncode(windowsProductName) + '</div>'
+                cls: 'mb-login-brand-wrapper',
+                html: '<div class="mb-login-brand-logo-wrap">' +
+                    '<img class="mb-login-brand-logo" src="' + Ext.String.htmlEncode(loginLogo) + '" alt="' + Ext.String.htmlEncode(windowsProductName) + '" />' +
+                    '</div>' +
+                    '<h1 class="mb-login-brand-title">' + Ext.String.htmlEncode(windowsProductName) + '</h1>' +
+                    '<p class="mb-login-brand-subtitle">' + Ext.String.htmlEncode(t('Sign into your account')) + '</p>'
             });
         }
         loginItems.push({
-            xtype: 'label',
-            cls: isMac ? 'mb-mac-login-heading' : (isWindows ? 'mb-windows-login-heading' : ''),
-            text: t('Sign into your account')
-        }, {
             xtype: 'textfield',
-            cls: isMac ? 'auth-textbox mb-mac-login-field mb-mac-login-user' : (isWindows ? 'auth-textbox mb-windows-login-field' : 'auth-textbox'),
+            cls: 'auth-textbox mb-modern-input-field mb-field-user',
+            inputId: 'login-userid-input',
             name: 'userid',
             reference: 'user',
-            height: isMac ? 52 : (isWindows ? 50 : 55),
-            hideLabel: true,
+            fieldLabel: t('Username or email'),
+            labelAlign: 'top',
+            labelSeparator: '',
+            labelPad: 6,
+            height: 78,
+            width: '100%',
             allowBlank: false,
-            emptyText: t('Username or email')
+            emptyText: t('Username or email'),
+            inputAttrTpl: ' autocomplete="username" spellcheck="false" autocapitalize="none" ',
+            margin: '0 0 12 0'
         }, {
             xtype: 'textfield',
-            cls: isMac ? 'auth-textbox mb-mac-login-field mb-mac-login-password' : (isWindows ? 'auth-textbox mb-windows-login-field' : 'auth-textbox'),
-            height: isMac ? 52 : (isWindows ? 50 : 55),
-            hideLabel: true,
+            cls: 'auth-textbox mb-modern-input-field mb-field-password',
+            inputId: 'login-password-input',
             reference: 'password',
+            fieldLabel: t('Password'),
+            labelAlign: 'top',
+            labelSeparator: '',
+            labelPad: 6,
+            height: 78,
+            width: '100%',
             emptyText: t('Password'),
             inputType: 'password',
             name: 'password',
-            allowBlank: false
+            allowBlank: false,
+            inputAttrTpl: ' autocomplete="current-password" ',
+            margin: '0 0 16 0',
+            triggers: {
+                reveal: {
+                    cls: 'x-fa fa-eye mb-trigger-reveal-eye',
+                    tooltip: t('Show / hide password'),
+                    weight: 1,
+                    handler: function () {
+                        var field = this;
+                        var input = field.inputEl ? field.inputEl.dom : null;
+                        if (!input) {
+                            return;
+                        }
+                        var trig = field.getTrigger('reveal');
+                        var trigEl = trig && trig.el ? trig.el : null;
+                        if (input.type === 'password') {
+                            input.type = 'text';
+                            if (trigEl) {
+                                trigEl.removeCls('fa-eye').addCls('fa-eye-slash');
+                            }
+                        } else {
+                            input.type = 'password';
+                            if (trigEl) {
+                                trigEl.removeCls('fa-eye-slash').addCls('fa-eye');
+                            }
+                        }
+                    }
+                }
+            }
         }, {
             xtype: 'button',
             reference: 'loginButton',
-            cls: isMac ? 'mb-mac-login-submit' : (isWindows ? 'mb-windows-login-submit' : ''),
+            cls: isMac ? 'mb-mac-login-submit' : 'mb-windows-login-submit mb-modern-login-submit',
             scale: 'large',
+            height: 48,
+            width: '100%',
             iconAlign: 'right',
-            iconCls: 'x-fa fa-angle-right',
+            iconCls: 'x-fa fa-arrow-right',
             text: t('Login'),
             formBind: true,
-            handler: 'onLogin'
+            handler: 'onLogin',
+            margin: '4 0 0 0'
         }, {
             xtype: 'box',
-            cls: isMac ? 'mb-mac-login-separator' : (isWindows ? 'mb-windows-login-separator' : ''),
+            cls: isMac ? 'mb-mac-login-separator' : 'mb-windows-login-separator mb-modern-login-separator',
             html: '<div class="outer-div"><div class="seperator">' + t('OR') + '</div></div > ',
             hidden: !window.show_signup_button,
             margin: '10 0'
         }, {
             xtype: 'button',
-            cls: isMac ? 'mb-mac-login-create' : (isWindows ? 'mb-windows-login-create' : ''),
+            cls: isMac ? 'mb-mac-login-create' : 'mb-windows-login-create mb-modern-login-create',
             scale: 'large',
+            height: 44,
+            width: '100%',
             iconAlign: 'right',
             iconCls: 'x-fa fa-user-plus',
             text: t('Create an account'),
             handler: 'onSignup',
             hidden: !window.show_signup_button
         }, {
-            cls: isMac ? 'mb-mac-login-links' : (isWindows ? 'mb-windows-login-links' : ''),
-            layout: 'hbox',
+            cls: isMac ? 'mb-mac-login-links' : 'mb-windows-login-links mb-modern-login-links',
+            border: false,
+            bodyBorder: false,
+            layout: {
+                type: 'hbox',
+                align: 'middle'
+            },
+            width: '100%',
+            margin: '16 0 0 0',
             items: [{
                 xtype: 'locale',
-                flex: 1,
-                margin: '5 0 0 0'
+                width: 130,
+                border: false,
+                margin: '0'
             }, {
-                flex: 4,
-                cls: isMac ? 'mb-mac-login-forgot' : (isWindows ? 'mb-windows-login-forgot' : ''),
-                margin: isMac ? '5 0 0 24' : (isWindows ? '5 0 0 22' : '5 0 0 80'),
-                html: '<div style="text-align: right;">' + t('Forgot your password?') + '</div>',
+                flex: 1,
+                border: false,
+                bodyBorder: false,
+                cls: isMac ? 'mb-mac-login-forgot' : 'mb-windows-login-forgot mb-modern-login-forgot',
+                margin: '0 0 0 12',
+                html: '<div class="mb-modern-forgot-link" style="text-align: right; cursor: pointer; white-space: nowrap;">' + Ext.String.htmlEncode(t('Forgot your password?')) + '</div>',
                 listeners: {
                     render: function (c) {
                         c.getEl().on({
@@ -148,6 +200,10 @@ Ext.define('MBilling.view.main.Login', {
                     }
                 }
             }]
+        }, {
+            xtype: 'component',
+            cls: 'mb-modern-login-footer-tag',
+            html: '<div class="mb-modern-login-footer-text">MagnusBilling 8 &bull; Enterprise VoIP Platform</div>'
         }, {
             xtype: 'box',
             id: 'myCaptcha',
@@ -169,18 +225,20 @@ Ext.define('MBilling.view.main.Login', {
         });
         me.items = [{
             defaultFocus: 'textfield:focusable:not([hidden]):not([disabled]):not([value])',
-            cls: isMac ? 'auth-dialog mb-mac-login-card' : (isWindows ? 'auth-dialog mb-windows-login-card' : 'auth-dialog'),
+            cls: isMac ? 'auth-dialog mb-mac-login-card' : 'auth-dialog mb-windows-login-card mb-modern-login-card',
             defaultButton: 'loginButton',
             autoComplete: true,
-            bodyPadding: isMac ? '34 38 28' : (isWindows ? '38 42 32' : '20 20'),
+            border: false,
+            bodyBorder: false,
+            bodyPadding: isMac ? '32 36 28' : '36 40 32',
             header: false,
-            width: isMac ? Math.min(440, Ext.Element.getViewportWidth() - 32) : (isWindows ? Math.min(448, Ext.Element.getViewportWidth() - 32) : 415),
+            width: Math.min(440, Ext.Element.getViewportWidth() - 32),
             layout: {
                 type: 'vbox',
                 align: 'stretch'
             },
             defaults: {
-                margin: isMac ? '6 0' : (isWindows ? '7 0' : '5 0')
+                border: false
             },
             items: loginItems
         }];

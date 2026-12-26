@@ -1,5 +1,16 @@
 # Guía del Agente y Manual de Desarrollo - MagnusBilling 8 (Fork Josuearv)
 
+> **POLÍTICA OPERATIVA ACTUALIZADA (2026-10-30):** antes de seguir cualquier ejemplo de este documento, leer [docs/engineering/README.md](docs/engineering/README.md) y aplicar sus controles de QA, desarrollo, permisos y release. Las secciones posteriores ilustran patrones existentes, **no** sustituyen las verificaciones del código y el schema. Si hay conflicto, prevalecen estas reglas, el código de la revisión real y las pruebas observadas.
+>
+> **Ramas:** `main` es actualmente la rama predeterminada en GitHub y la que consume `protected/commands/update.sh`; `development` es la rama de personalizaciones y trabajo autorizada; `source` es espejo upstream. No asumir que están sincronizadas. Crear una rama pequeña desde `development` para nuevas tareas, salvo autorización explícita de cambio directo. Nunca ejecutar `git reset --hard`, migrar o desplegar en servidores sin permiso y respaldo.
+>
+> **Pruebas:** `php -l`, el build, o `node script/test-frontend-boot.mjs` no prueban UI autenticada, cobros, ACL, ni llamadas reales. Reportar cada caso como `PASS`, `FAIL`, `NOT RUN` o `BLOCKED` con evidencia. Para cambios de riesgo alto separar QA/AppSec del implementador.
+>
+> **Compatibilidad:** Asterisk 20/PJSIP es baseline para instalación nueva; **no** reemplazar todas las rutas `SIP/` o `$providertech` sin trazar el flujo y probarlo. Ninguna regla o ID de grupos, tablas o columnas debe inferirse solo de ejemplos.
+>
+> **Restricción de alcance:** documentación no autoriza cambios en código, configuración, BD ni servicios. El agente debe comunicar rama/SHA, riesgos, archivos, resultados y rollback.
+>
+
 Este documento es el **manual de referencia técnica, arquitectura y flujo de trabajo** para agentes de IA y desarrolladores que implementen nuevas funcionalidades, resuelvan incidencias o extiendan el sistema **MagnusBilling 8** en este repositorio.
 
 ---
@@ -38,7 +49,7 @@ gitGraph
 
 | Rama | Propósito | Reglas de Obligatorio Cumplimiento |
 | :--- | :--- | :--- |
-| **`development`** | **Rama de desarrollo activa (Default)** | **TODO agente debe trabajar aquí.** Aquí se crean módulos, se modifican controladores, vistas, scripts y se prueba el código. |
+| **`development`** | **Rama de desarrollo activa (no es la default de GitHub)** | **Base prevista para cambios propios; preferir una rama `feat/*` o `fix/*` desde `development`.** Modificar directamente `development` solo con permiso explícito. |
 | **`main`** | **Rama de despliegue en producción** | Utilizada por `script/install.sh` y `update.sh` en los servidores en vivo. **Solo recibe merges desde `development`** una vez que los cambios han sido probados. |
 | **`source`** | **Espejo limpio del upstream oficial** | **NUNCA modificar archivos directamente en `source`.** Esta rama solo se actualiza vía `Sync fork` (desde `magnussolution/magnusbilling:source`) para inspeccionar parches oficiales sin conflictos. |
 
@@ -212,7 +223,7 @@ class ModulonuevoController extends Controller
 
 ### Paso 3: Registro en el Menú y Permisos (ACL)
 
-Para que el módulo sea visible y accesible en la interfaz web de MagnusBilling, se debe registrar en dos tablas:
+Para que el módulo sea visible y accesible se deben revisar el registro de módulo y los permisos existentes. **Los IDs y nombres siguientes son solo ejemplos, no valores universales: consultar el esquema y los registros reales antes de insertar; no ejecutarlos directamente en producción.**
 
 1. **`pkg_module`** (Registro del menú):
    * Insertar el módulo indicando el menú padre (`id_module`), ícono FontAwesome (`iconCls`), y orden:
@@ -313,6 +324,24 @@ El frontend requiere 4 archivos en la vista y 2 en el núcleo de la aplicación:
      });
      ```
 
+#### Reglas Críticas de Maquetación y Geometría en ExtJS:
+* **Toolbars Inferiores Acoplados (`dock: 'bottom'`)**: Los contenedores acoplados en `Ext.ux.form.Panel` calculan su altura estática en JavaScript antes de que apliquen los estilos CSS externos. Para evitar que los botones de acción ("Guardar", "Cancelar") queden recortados verticalmente a la mitad por el `overflow: hidden` nativo de ExtJS:
+  1. En `classic/src/ux/form/Panel.js`, fijar siempre `minHeight: 42` en el toolbar inferior (`me.dockedItems`).
+  2. En `resources/init.css`, mantener `.x-panel .x-toolbar.x-docked-bottom` y `.x-window .x-toolbar.x-docked-bottom` con `min-height: 42px !important; padding: 5px 14px !important; overflow: visible !important;` y sus contenedores `.x-box-inner` con `overflow: visible !important; min-height: 32px !important;`.
+  3. Los botones de acción `.mb-btn-primary` y `.mb-btn-secondary` deben mantener dimensiones simétricas: `height: 30px !important; min-height: 30px !important; box-sizing: border-box !important; padding: 3px 14px !important;`.
+
+#### Compilación Obligatoria del Bundle Frontend (`build-frontend.mjs`):
+* Sencha ExtJS en MagnusBilling 8 empaqueta todo el código del cliente en `resources/mbilling-bundle.js`. Los archivos individuales en `classic/` o `app/` **NO** se cargan directamente en tiempo de ejecución.
+* **CADA VEZ** que se modifique cualquier archivo en `app/`, `classic/src/` o `resources/init.css`, es **ESTRICTAMENTE OBLIGATORIO** ejecutar:
+  ```bash
+  node script/build-frontend.mjs
+  ```
+* Este comando regenera `resources/mbilling-bundle.js` con su hash de revisión SHA-256 y actualiza automáticamente los 28 manifiestos JSON (los 27 temas más el manifiesto de contingencia `bootstrap.json`).
+* Para validar que no existan manifiestos desfasados antes de comitear:
+  ```bash
+  node script/build-frontend.mjs --check
+  ```
+
 ---
 
 ### Paso 5: Tareas Programadas y Comandos CLI (Cron)
@@ -340,14 +369,14 @@ Si la funcionalidad requiere ejecución periódica o en segundo plano:
 
 Para cualquier desarrollo que toque llamadas, troncales o numeración:
 
-1. **Canal Saliente Obligatorio (PJSIP)**:
+1. **Tecnología del canal saliente (según trunk y configuración)**:
    ```php
-   // CORRECTO en Asterisk 20:
+   // Ejemplo orientativo para un trunk PJSIP:
    $dialstr = "PJSIP/$destination@$trunkcode";
-
-   // INCORRECTO (Legacy Asterisk 13/16 chan_sip - NO USAR):
-   // $dialstr = "SIP/$trunkcode/$destination";
+   // Otros flujos existentes construyen el canal desde $providertech.
+   // No reemplazar globalmente dialstrings sin validar la ruta real.
    ```
+   Asterisk 20/PJSIP es la referencia de instalaciones nuevas. Para cambios en llamadas, comprobar el protocolo realmente configurado, el flujo de routing y la compatibilidad antes de editar.
 2. **Archivos de Llamada (`.call`)**:
    * Usar siempre el generador atómico:
      ```php
@@ -357,7 +386,7 @@ Para cualquier desarrollo que toque llamadas, troncales o numeración:
    * Esto escribe en `/var/spool/asterisk/outgoing/.magnusbilling-tmp/` y mueve atómicamente el archivo a `/var/spool/asterisk/outgoing/` para evitar que Asterisk lea archivos a medio escribir.
 3. **Hook MassiveCall (`MassiveCallBeforeDial.php`)**:
    * Toda lógica previa a la salida de una llamada masiva debe integrarse en este archivo.
-   * La rotación de Caller ID se realiza seleccionando números activos con `ORDER BY RAND() LIMIT 1` sobre la tabla `pkg_callerid`.
+   * Rotación de Caller ID: solo para campañas con Caller ID `DYNAMIC` y solo entre los números activos del dueño de la campaña (`pkg_callerid.id_user`); un Caller ID fijo se respeta. Ver MB8-BE-003 en docs/engineering/BACKLOG.md.
 
 ---
 
@@ -389,22 +418,50 @@ Cuando se presente un fallo o error en el sistema, consultar los logs en el sigu
 | Componente | Archivo de Log / Comando de Inspección | Qué buscar |
 | :--- | :--- | :--- |
 | **Backend Yii** | `/var/www/html/mbilling/protected/runtime/application.log` | Excepciones PHP, errores de SQL, stack traces de controllers. |
+| **Frontend / Web** | DevTools del Navegador (`F12`) > Console & Network | Errores HTTP 500 en endpoints AJAX (`statusSystem/read`, etc.), 404 en manifiestos (`bootstrap.json`), y excepciones de ExtJS (`TypeError`). |
 | **Asterisk CLI** | `asterisk -rvvvvv` | Fallos de marcado PJSIP, rechazos SIP (403, 404, 503), ejecución de AGI. |
 | **Asterisk Log** | `/var/log/asterisk/full` | Registro histórico detallado de llamadas y CDRs. |
 | **PJSIP Endpoints** | En Asterisk CLI: `pjsip show endpoints` / `pjsip show aors` | Registro y disponibilidad de troncales y extensiones. |
 | **Servidor Web** | `/var/log/apache2/error.log` | Errores 500, bloqueos de `.htaccess`, fallos de PHP-FPM. |
 | **Crons y Tareas** | `/var/log/syslog` o `journalctl -u cron -f` | Ejecución y salida de `cron.php MassiveCall` o tareas programadas. |
 
+### Diagnóstico de Consola del Navegador y Filtrado de Ruido de Extensiones
+
+Al depurar incidencias reportadas en la consola de JavaScript (`F12` > Console), el agente debe aplicar este criterio de discriminación inmediata:
+
+1. **Errores de Extensiones de Terceros (Falsos Positivos - Externos al PBX)**:
+   * **`chrome-extension://...`**: Recursos bloqueados por Manifest V3 de extensiones del usuario (grabadores de pantalla, Loom, bloqueadores de anuncios).
+   * **`content-main.js` / `injectApolloEverywhere` / `TypeError: crypto.randomUUID is not a function`**: Ocurre cuando el panel web se accede mediante protocolo no seguro **HTTP** (`http://`). Los navegadores Chromium desactivan la API criptográfica nativa fuera de contextos seguros (HTTPS o localhost). Extensiones de terceros (como Apollo.io o grabadores) inyectadas en la página fallan al asumir que `crypto.randomUUID()` está disponible. Estos errores corren en el mundo aislado de la extensión y **NO afectan** la lógica del sistema.
+   * **Regla Operativa**: Antes de atribuir un fallo a MagnusBilling, solicitar al usuario reproducir el escenario en una **Ventana de Incógnito (`Ctrl + Shift + N`)** sin extensiones activas o configurar certificado SSL (**HTTPS**).
+
+2. **Errores Reales del Microloader de ExtJS**:
+   * **`bootstrap.js:1 Failed to load resource: 404 (Not Found)`**: Indica que el microloader intentó cargar el manifiesto de contingencia `bootstrap.json` antes de inicializar el tema dinámico. El archivo `bootstrap.json` debe existir **siempre** en la raíz y ser regenerado junto con los 27 temas mediante `node script/build-frontend.mjs`.
+
+---
+
+## 6.1 Pruebas de regresión del backend
+
+Hay tres scripts PHP sin dependencias externas. Ejecutarlos antes de comitear cambios en importación CSV, marcación masiva o Campaign Optimizer:
+
+| Script | Qué cubre | Requisitos |
+| :--- | :--- | :--- |
+| `php script/test-csv-import-sql.php` | Que ni las cabeceras ni el delimitador del CSV lleguen al `LOAD DATA`. | Solo PHP (usa una BD simulada). |
+| `php script/test-optimizer-db.php` | Auto-reproceso, alcance del reproceso manual, zona horaria por campaña, cupo con prefijo de troncal, hora real de despacho, `Reactivar`/`Restringir`, rotación de Caller ID, `LOAD DATA` real con campos entrecomillados y atribución de resultados al dueño de la campaña. También: modo OBSERVATION sin cambios en la campaña (horario, frecuencia, audio y zona horaria), cupo diario y su reserva, reservas abandonadas o canceladas, la línea de cron del optimizador y las migraciones 8.0.0.17 y 8.0.0.18 (estas se omiten si la máquina tiene crontab de root). De MassiveCall: que el lote de un minuto salga dentro del minuto (45, 100, 150 y 240 por minuto), que cada número salga por la troncal de su propia ruta (también en grupos de tipo 3 y 4), el orden en que se eligen los números, el máximo de sentencias SQL por número marcado y los avisos en `cron.log` (pasada saltada, números sin troncal activa). También que los números que el optimizador rechaza se repongan con otros en la misma pasada (con tope de rondas), que un número repetido en el lote respete el cupo diario, que lo que cambia mientras la pasada corre se respete (número reactivado por el reproceso, contacto restringido o suspendido; se simula con un trigger temporal `test_during_pass`), que los grupos de troncales aleatorios sigan repartiendo y que la búsqueda de números bloqueados (`pkg_restrict_phone`) use el índice con las mismas reglas. Las pruebas de sentencias por número y de filas leídas exigen que nada más use ese servidor MariaDB mientras corren. | MariaDB con `script/database.sql` cargado. **Borra filas** de las tablas de campañas: solo arranca si el `dbname` de `/etc/asterisk/res_config_mysql.conf` termina en `_test`. Nunca apuntarlo a producción. |
+| `php script/test-acl-http.php` | Permisos por HTTP con sesiones reales (administrador completo, administrador limitado a grupos y cliente): lectura y cambios en el Campaign Optimizer, reproceso manual, descarga de grabaciones (coincidencia exacta del `uniqueid`, carpeta del dueño, sin copias temporales), `record.php` y que el parámetro `r` no sustituya la ruta. Del rol base del administrador limitado: que la lista estándar de cada módulo funcione sin tomarse por ataque (campañas, agendas, números, usuarios, grupos y llamadas con su total), que exportar, cambiar y borrar (por id, por varios ids y por filtro) no salgan de sus grupos, que no pueda mover un registro fuera de ellos ni crear usuarios en otros grupos, y que ni él ni un cliente enlacen a una campaña la agenda de otro. También: que un filtro que nombra otra tabla se rechace (era una inyección SQL), que el total de llamadas y el relanzado de callbacks respeten a cada rol (cliente, revendedor y administrador limitado) y que el administrador limitado no pueda cambiar los grupos ni quitarse su límite. | PHP con cURL y la misma base `_test`. Levanta su propio servidor web en `127.0.0.1`, **borra usuarios, grupos, campañas y CDR** y escribe en `/var/spool/asterisk/monitor`. Nunca en producción. |
+
+El segundo ejecuta `cron.php MassiveCall` y `cron.php PhoneBooksReprocess` reales contra esa base y escribe archivos `.call` en `/var/spool/asterisk/outgoing`, así que debe correrse en una máquina sin Asterisk en servicio. No prueba Asterisk, AGI, cobro ni la interfaz.
+
 ---
 
 ## 7. Checklist Obligatorio del Agente antes de Finalizar una Tarea
 
-Antes de entregar cualquier cambio al usuario o dar por concluida una tarea, el agente debe verificar cada uno de estos 7 puntos:
+Antes de entregar cualquier cambio al usuario o dar por concluida una tarea, el agente debe verificar cada uno de estos 8 puntos:
 
 - [ ] **1. Rama Correcta**: El cambio está realizado y comiteado en la rama **`development`** (NUNCA en `source`, NUNCA directamente en `main`).
 - [ ] **2. Sintaxis PHP**: Todo archivo PHP creado o modificado pasa la validación de sintaxis: `php -l <archivo.php>`.
 - [ ] **3. Saltos de Línea**: Todos los archivos `.sh` tienen terminación **LF** sin caracteres de retorno de carro (`\r`).
 - [ ] **4. Seguridad SQL**: Todas las consultas a base de datos utilizan binding de parámetros PDO (`:param`).
-- [ ] **5. Compatibilidad Asterisk**: No se utilizan cadenas obsoletas `SIP/`; todo canal utiliza `PJSIP/<dest>@<trunk>`.
+- [ ] **5. Compatibilidad Asterisk**: Verificar tecnología y dialstring del flujo real; PJSIP es la referencia de instalación nueva, no un reemplazo global automático.
 - [ ] **6. Integridad de Migración**: Si se agregaron campos o tablas, están documentados y contemplados en `UpdateMysqlCommand.php` y `script/database.sql`.
-- [ ] **7. Push Remoto**: Los commits han sido subidos exitosamente a `origin development` en GitHub.
+- [ ] **7. Compilación y Manifiestos de Frontend**: Si se modificó algún archivo en `app/`, `classic/src/`, `resources/init.css` o `index.html`, se ejecutó `node script/build-frontend.mjs`, se verificó con `node script/build-frontend.mjs --check` (784 fuentes y 28 manifiestos sincronizados incluyendo `bootstrap.json`) y se comiteó el bundle compilado.
+- [ ] **8. Push Remoto**: Los commits han sido subidos exitosamente a `origin development` en GitHub.

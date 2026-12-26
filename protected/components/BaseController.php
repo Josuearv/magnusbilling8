@@ -50,7 +50,6 @@ class BaseController extends CController
     public $isNewRecord;
     public $isUpdateAll;
     public $filter;
-    private $trustedFilter;
     public $limit;
     public $group = 1;
     public $msgError;
@@ -76,6 +75,7 @@ class BaseController extends CController
     public $fixedWhere     = null;
     public $paramsFilter;
     public $nofilterPerAdminGroup    = [];
+    public $readOnlyForLimitedAdmin  = [];
     public $controllerAllowUpdateAll = [];
     public $relationFilter           = [];
     public $fieldsInvisibleClient    = [];
@@ -95,7 +95,8 @@ class BaseController extends CController
         }
         echo json_encode([
             $this->nameSuccess => false,
-            'errors' => $message,
+            $this->nameMsg     => $message,
+            'errors'           => $message,
         ]);
         Yii::app()->end();
     }
@@ -156,6 +157,10 @@ class BaseController extends CController
             if (! $this->authorizedNoSession($this->addAuthorizedNoSession)) {
                 $this->sendError('Access denied.');
             }
+        } elseif (Yii::app()->session['user_type'] == 1) {
+            // The panel only marks an administrator as limited to some groups when it loads its menu.
+            // A request that skips that step, or one signed with an API key, is limited all the same.
+            Yii::app()->session['adminLimitUsers'] = CampaignAccess::limitedAdminGroup() !== null;
         }
 
         $this->modelName  = isset($this->abstractModel) ? get_class($this->abstractModel) : '';
@@ -198,7 +203,9 @@ class BaseController extends CController
         ) {
             Yii::app()->session->clear();
             Yii::app()->session->destroy();
-            $this->sendError('Access denied.');
+            if (! $this->authorizedNoSession($this->addAuthorizedNoSession)) {
+                $this->sendError('Access denied.');
+            }
         }
 
         if (isset($_GET['display_errors'])) {
@@ -420,9 +427,6 @@ class BaseController extends CController
 
         $criteria = new CDbCriteria();
         $criteria->addCondition($this->filter);
-        if (strlen($this->trustedFilter)) {
-            $criteria->addCondition($this->trustedFilter);
-        }
         $criteria->select = $this->select;
         $criteria->join   = $this->join;
         $criteria->params = $this->paramsFilter;
@@ -453,16 +457,17 @@ class BaseController extends CController
             $sql    = "SHOW TABLE STATUS LIKE  '" . $this->abstractModel->tableName() . "'";
             $result = Yii::app()->db->createCommand($sql)->queryAll();
             return $result[0]['Rows'];
-        } else if ((! isset($_GET['filter']) || strlen($_GET['filter']) < 3) && preg_match('/^Call$|^CallFailed$|^CallArchive$/', $this->modelName) && Yii::app()->session['isAdmin'] == true) {
+        } else if (
+            (! isset($_GET['filter']) || strlen($_GET['filter']) < 3) && preg_match('/^Call$|^CallFailed$|^CallArchive$/', $this->modelName) && Yii::app()->session['isAdmin'] == true
+            // The size of the whole table is not the total of an administrator limited to some groups.
+            && $this->limitedAdminScope() === null
+        ) {
             $sql    = "SHOW TABLE STATUS LIKE  '" . $this->abstractModel->tableName() . "'";
             $result = Yii::app()->db->createCommand($sql)->queryAll();
             return $result[0]['Rows'];
         } else {
             $criteria = new CDbCriteria();
             $criteria->addCondition($this->filter);
-            if (strlen($this->trustedFilter)) {
-                $criteria->addCondition($this->trustedFilter);
-            }
             $criteria->select = "COUNT('*') AS " . $this->abstractModel->primaryKey();
             $criteria->join   = $this->join;
             $criteria->params = $this->paramsFilter;
@@ -539,9 +544,7 @@ class BaseController extends CController
             SqlInject::sanitize($this->group);
             SqlInject::sanitize($this->limit);
 
-            $where = $this->filter . ' ' . $this->trustedFilter;
-
-            $sql = "SELECT $this->select FROM  " . $this->abstractModel->tableName() . " t $this->join WHERE $where GROUP BY $this->group LIMIT $this->limit";
+            $sql = "SELECT $this->select FROM  " . $this->abstractModel->tableName() . " t $this->join WHERE $this->filter GROUP BY $this->group LIMIT $this->limit";
             try {
                 $command = Yii::app()->db->createCommand($sql);
                 if (is_array($this->paramsFilter)) {
@@ -592,16 +595,103 @@ class BaseController extends CController
         }
     }
 
-    public function applyFilterToLimitedAdmin()
+    /**
+     * The groups are what limits an administrator restricted to some of them: it may look at the group
+     * modules, never change them, or it could lift its own limit.
+     */
+    protected function beforeAction($action)
     {
         if (
-            ! in_array($this->controllerName, $this->nofilterPerAdminGroup)
-            && Yii::app()->session['user_type'] == 1 && Yii::app()->session['adminLimitUsers'] == true
+            in_array(strtolower((string) $this->controllerName), array_map('strtolower', $this->readOnlyForLimitedAdmin), true)
+            && ! in_array(strtolower((string) $action->id), ['read', 'index', 'getusertype'], true)
+            && CampaignAccess::limitedAdminGroup() !== null
         ) {
+            $this->sendError('Invalid or unauthorized record.', [], 403);
+        }
 
-            $this->filter .= " AND t.id_user IN ( SELECT id FROM pkg_user WHERE id_group IN ( SELECT gug.id_group FROM pkg_group_user_group gug WHERE gug.id_group_user = :idgA0 ) )";
+        return parent::beforeAction($action);
+    }
 
-            $this->paramsFilter['idgA0'] = Yii::app()->session['id_group'];
+    /**
+     * Condition, on the alias t, that keeps the rows of this module that belong to the groups of a limited
+     * administrator. Bind :idgA0 to the administrator's group. Null when the rows have no owner: a limited
+     * administrator then gets none of them, unless the module is listed in $nofilterPerAdminGroup.
+     * Modules whose owner is reached through another table override this.
+     */
+    protected function limitedAdminCondition()
+    {
+        return isset($this->abstractModel) && $this->abstractModel->hasAttribute('id_user')
+            ? CampaignAccess::ownerCondition('t.id_user')
+            : null;
+    }
+
+    /**
+     * The condition that applies to this request, or null when the logged-in user is not an administrator
+     * limited to some groups or the module is exempt. Whether the administrator is limited is read from
+     * the database, not from the flag the panel sets when it loads its menu.
+     */
+    protected function limitedAdminScope()
+    {
+        if (in_array($this->controllerName, $this->nofilterPerAdminGroup) || CampaignAccess::limitedAdminGroup() === null) {
+            return null;
+        }
+        $condition = $this->limitedAdminCondition();
+
+        return $condition === null ? '1 = 0' : $condition;
+    }
+
+    /** Parameters of limitedAdminScope(). */
+    private function limitedAdminParams($scope)
+    {
+        return strpos($scope, ':idgA0') === false ? [] : ['idgA0' => CampaignAccess::limitedAdminGroup()];
+    }
+
+    /**
+     * Keeps a limited administrator inside its groups in every query built from $this->filter: lists,
+     * counts, sums, exports and changes by filter.
+     */
+    public function applyFilterToLimitedAdmin()
+    {
+        $scope = $this->limitedAdminScope();
+        if ($scope === null) {
+            return;
+        }
+        // The application writes this text itself; see SqlInject::trust().
+        SqlInject::trust($scope);
+        $this->filter = (strlen((string) $this->filter) ? $this->filter : '1') . ' AND ' . $scope;
+        foreach ($this->limitedAdminParams($scope) as $name => $value) {
+            $this->paramsFilter[$name] = $value;
+        }
+    }
+
+    /** Whether every one of these records is inside the groups of a limited administrator. True for anyone else. */
+    protected function limitedAdminOwns(array $ids)
+    {
+        $scope = $this->limitedAdminScope();
+        if ($scope === null) {
+            return true;
+        }
+        $clean = [];
+        foreach ($ids as $id) {
+            if (! is_scalar($id) || ! preg_match('/\A[1-9][0-9]*\z/', (string) $id)) {
+                return false;
+            }
+            $clean[(string) $id] = (int) $id;
+        }
+        if (! $clean) {
+            return false;
+        }
+        $criteria = new CDbCriteria(['condition' => $scope, 'params' => $this->limitedAdminParams($scope)]);
+        $criteria->addInCondition('t.' . $this->abstractModel->primaryKey(), array_values($clean));
+
+        return (int) $this->abstractModel->count($criteria) === count($clean);
+    }
+
+    /** Stops the request unless every one of these records is inside the groups of a limited administrator. */
+    protected function requireLimitedAdminRecords(array $ids)
+    {
+        if (! $this->limitedAdminOwns($ids)) {
+            $this->sendError('Invalid or unauthorized record.', [], 403);
         }
     }
 
@@ -637,6 +727,10 @@ class BaseController extends CController
             exit;
         }
 
+
+        if (! $this->isUpdateAll && ! $this->isNewRecord) {
+            $this->requireLimitedAdminRecords([$values[$namePk]]);
+        }
 
         if (! $this->isUpdateAll) {
             $values = $this->beforeSave($values);
@@ -699,9 +793,22 @@ class BaseController extends CController
             }
 
             $model->attributes = $values;
+            // A limited administrator may not leave the record outside its groups either: new owner,
+            // new phonebook, new group... The result is checked before it is kept.
+            $scoped  = $this->limitedAdminScope() !== null;
+            $limited = $scoped && Yii::app()->db->currentTransaction === null ? Yii::app()->db->beginTransaction() : null;
             try {
                 $this->success = $model->save();
                 $errors        = $model->getErrors();
+
+                if ($scoped && $this->success && ! count($errors) && ! $this->limitedAdminOwns([$model->$namePk])) {
+                    // Inside a transaction someone else opened, undoing it is the only way to drop the change.
+                    ($limited ?: Yii::app()->db->currentTransaction)->rollback();
+                    $this->sendError('Invalid or unauthorized record.', [], 403);
+                }
+                if ($limited !== null) {
+                    $limited->commit();
+                }
 
                 if (! count($errors)) {
                     $id = $id ? $id : $model->$namePk;
@@ -711,6 +818,9 @@ class BaseController extends CController
                     $this->saveGetNewRecord($namePk, $id);
                 }
             } catch (Exception $e) {
+                if ($limited !== null && $limited->active) {
+                    $limited->rollback();
+                }
                 $this->success = false;
                 $errors        = $this->getErrorMySql($e);
             }
@@ -780,7 +890,20 @@ class BaseController extends CController
             $this->saveBulkModels($ids, $values, $namePk);
             return;
         }
-        $models = $this->authorizedBulkModels($ids, $values, $namePk);
+        if (! is_array($ids) || ! $ids) {
+            $this->sendError('No records matched the selected filter.', [], 400);
+        }
+        if (count($ids) > 500) {
+            foreach ($ids as $id) {
+                if ((! is_int($id) && ! is_string($id)) || ! preg_match('/\A[1-9][0-9]*\z/', (string) $id)) {
+                    $this->sendError('Invalid or unauthorized record.', [], 400);
+                }
+            }
+            $ids    = array_values(array_unique(array_map('intval', $ids)));
+            $models = [$this->abstractModel->findByPk($ids[0]) ?: $this->instanceModel];
+        } else {
+            $models = $this->authorizedBulkModels($ids, $values, $namePk);
+        }
         $values = $this->beforeUpdateAll($values, $ids);
 
         try {
@@ -824,18 +947,21 @@ class BaseController extends CController
             $this->abstractModel->setScenario('update');
             $this->abstractModel->setIsNewRecord(false);
 
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition($namePk, $ids);
             try {
                 $this->success = true;
-                $this->abstractModel->updateAll($setters, $criteria);
+                foreach (array_chunk($ids, 2000) as $idChunk) {
+                    $criteria = new CDbCriteria();
+                    $criteria->addInCondition($namePk, $idChunk);
+                    $this->abstractModel->updateAll($setters, $criteria);
+                }
             } catch (Exception $e) {
                 print_r($e);
                 exit;
             }
 
-            $this->msg = $this->msgSuccessLot;
-            $info      = addslashes("Module: $this->modelName SET " . print_r($setters, true) . " WHERE $namePk IN(" . print_r($ids, true) . ")");
+            $this->msg  = $this->msgSuccessLot;
+            $idsSummary = count($ids) > 50 ? (count($ids) . ' records') : implode(',', $ids);
+            $info       = addslashes("Module: $this->modelName SET " . json_encode($setters) . " WHERE $namePk IN($idsSummary)");
             MagnusLog::insertLOG(6, $info);
 
             $this->afterUpdateAll($ids);
@@ -872,7 +998,8 @@ class BaseController extends CController
         $db = Yii::app()->db;
         if ($db->driverName === 'mysql' && $db->currentTransaction !== null) {
             $builder = $this->abstractModel->getCommandBuilder();
-            $lockCriteria = $builder->createPkCriteria($this->abstractModel->getTableSchema(), $ids);
+            // The find command names the table "t": without the prefix the lock fails with an unknown column.
+            $lockCriteria = $builder->createPkCriteria($this->abstractModel->getTableSchema(), $ids, '', [], 't.');
             $command = $builder->createFindCommand($this->abstractModel->getTableSchema(), $lockCriteria);
             $sql = $command->text;
             $bindings = $lockCriteria->params;
@@ -979,6 +1106,13 @@ class BaseController extends CController
                     return;
                 }
             }
+            // A limited administrator may not move the records out of its groups (new phonebook, new group...).
+            if (! $this->limitedAdminOwns(array_map(function ($model) use ($namePk) {
+                return $model->$namePk;
+            }, $models))) {
+                $transaction->rollback();
+                $this->sendError('Invalid or unauthorized record.', [], 403);
+            }
             $transaction->commit();
         } catch (Exception $e) {
             if ($transaction->active) {
@@ -1009,7 +1143,28 @@ class BaseController extends CController
             $this->filter .= ' AND ' . $defaultFilter;
         }
 
+        $this->applyFilterToLimitedAdmin();
+
+        if (empty($this->relationFilter)) {
+            $tableName = $this->abstractModel->tableName();
+            $sql = "SELECT t.$namePk FROM $tableName t";
+            if (!empty($this->join)) {
+                $sql .= ' ' . $this->join;
+            }
+            if (!empty($this->filter)) {
+                $sql .= ' WHERE ' . $this->filter;
+            }
+            $cmd = Yii::app()->db->createCommand($sql);
+            if (!empty($this->paramsFilter)) {
+                foreach ($this->paramsFilter as $param => $val) {
+                    $cmd->bindValue($param, $val);
+                }
+            }
+            return $cmd->queryColumn();
+        }
+
         $records = $this->abstractModel->findAll([
+            'select'    => "t.$namePk",
             'join'      => $this->join,
             'condition' => $this->filter,
             'with'      => $this->relationFilter,
@@ -1304,8 +1459,12 @@ class BaseController extends CController
             $filter = $filter ? $this->createCondition(json_decode($filter)) : $this->defaultFilter;
 
             $this->filter = $filter = $this->extraFilter($filter);
+            // A limited administrator deletes only inside its groups. Its limit is written on the alias t,
+            // which only the first of the two statements below has.
+            $limited = $this->limitedAdminScope() !== null;
+            $this->applyFilterToLimitedAdmin();
             //if have related filter
-            if (count($this->relationFilter)) {
+            if (count($this->relationFilter) || $limited) {
 
                 $this->convertRelationFilter();
                 SqlInject::sanitize($this->join);
@@ -1409,6 +1568,8 @@ class BaseController extends CController
                 array_push($ids, $values[$namePk]);
             }
         }
+
+        $this->requireLimitedAdminRecords($ids);
 
         if ($this->controllerName == 'user') {
             foreach ($ids as $valueid) {
@@ -2047,28 +2208,9 @@ class BaseController extends CController
                         $paramsIn = implode(',', $paramsIn);
                         $condition .= " AND $field IN($paramsIn)";
                     } else {
-                        $value             = $value[0];
-                        $operatorSubSelect = isset($f->operatorSubSelect) ? $f->operatorSubSelect : '=';
-
-                        $table = $f->tableRelated;
-                        $fieldSub = $f->fieldSubSelect;
-                        $fieldWhere = $f->fieldWhere;
-
-                        SqlInject::sanitize($table);
-                        SqlInject::sanitize($fieldSub);
-                        SqlInject::sanitize($fieldWhere);
-
-
-                        $allowedOps = ['=', '>', '<', '>=', '<='];
-                        if (!in_array($operatorSubSelect, $allowedOps)) {
-                            exit;
-                        }
-
-                        $paramName = "p$key";
-                        $this->paramsFilter[$paramName] = $value;
-
-                        $subSelect         = "SELECT DISTINCT $fieldSub FROM $table WHERE $fieldWhere $operatorSubSelect :$paramName";
-                        $condition .= " AND $field IN($subSelect)";
+                        // A filter that named another table had its table and columns written straight into
+                        // the query, which let any logged-in user read other tables. The panel never sends one.
+                        $this->sendError('Invalid request parameters. Check the submitted values.', [], 400);
                     }
                     break;
             }
@@ -2383,25 +2525,73 @@ class BaseController extends CController
             exit();
         }
 
-        $values = $this->getAttributesRequest();
+        if (! isset($_FILES['file']) || empty($_FILES['file']['name'])) {
+            $msg = Yii::t('zii', 'Please select a CSV file to upload.');
+            echo json_encode([
+                $this->nameSuccess   => false,
+                $this->nameMsgErrors => $msg,
+                $this->nameMsg       => $msg,
+            ]);
+            exit;
+        }
 
-        $interpreter = new CSVInterpreter($_FILES['file']['tmp_name']);
+        if ($_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+            $uploadErrors = [
+                UPLOAD_ERR_INI_SIZE   => Yii::t('zii', 'The uploaded file exceeds the upload_max_filesize limit in PHP (current limit: ') . ini_get('upload_max_filesize') . ').',
+                UPLOAD_ERR_FORM_SIZE  => Yii::t('zii', 'The uploaded file exceeds the MAX_FILE_SIZE directive in the form.'),
+                UPLOAD_ERR_PARTIAL    => Yii::t('zii', 'The uploaded file was only partially uploaded.'),
+                UPLOAD_ERR_NO_FILE    => Yii::t('zii', 'No file was uploaded. Please select a CSV file.'),
+                UPLOAD_ERR_NO_TMP_DIR => Yii::t('zii', 'Missing temporary upload directory on the server.'),
+                UPLOAD_ERR_CANT_WRITE => Yii::t('zii', 'Failed to write upload file to disk. Check permissions for www-data on the temporary directory.'),
+                UPLOAD_ERR_EXTENSION  => Yii::t('zii', 'A PHP extension stopped the file upload.'),
+            ];
+            $errCode = (int) $_FILES['file']['error'];
+            $msg = $uploadErrors[$errCode] ?? (Yii::t('zii', 'Upload failed with error code: ') . $errCode);
+            echo json_encode([
+                $this->nameSuccess   => false,
+                $this->nameMsgErrors => $msg,
+                $this->nameMsg       => $msg,
+            ]);
+            exit;
+        }
+
+        if (empty($_FILES['file']['tmp_name']) || ! file_exists($_FILES['file']['tmp_name'])) {
+            $msg = Yii::t('zii', 'Uploaded temporary file not found. Check www-data write permissions on the server temporary folder.');
+            echo json_encode([
+                $this->nameSuccess   => false,
+                $this->nameMsgErrors => $msg,
+                $this->nameMsg       => $msg,
+            ]);
+            exit;
+        }
+
+        $values = $this->getAttributesRequest();
+        $delimiter = ! empty($values['delimiter']) ? $values['delimiter'] : (! empty($_POST['delimiter']) ? $_POST['delimiter'] : 'auto');
+
+        $interpreter = new CSVInterpreter($_FILES['file']['tmp_name'], $delimiter);
         $array       = $interpreter->toArray();
 
         $additionalParams = $this->importCsvSetAdditionalParams();
         $errors           = [];
         if ($array) {
             $recorder = new CSVActiveRecorder($array, $this->instanceModel, $additionalParams);
-            if ($recorder->save());
+            $recorder->save();
             $errors = $recorder->getErrors();
         } else {
             $errors = $interpreter->getErrors();
         }
 
-        $this->nameMsg = count($errors) > 0 ? 'errors' : $this->nameMsg;
+        $hasErrors  = count($errors) > 0;
+        $errorMsg   = $hasErrors ? implode('<br>', $errors) : '';
+        $successMsg = $this->msgSuccess ?: Yii::t('zii', 'File imported successfully');
+
+        $this->nameMsg = $hasErrors ? 'errors' : $this->nameMsg;
         echo json_encode([
-            $this->nameSuccess => count($errors) > 0 ? false : true,
-            $this->nameMsg     => count($errors) > 0 ? implode(',', $errors) : $this->msgSuccess,
+            $this->nameSuccess   => ! $hasErrors,
+            $this->nameMsg       => $hasErrors ? $errorMsg : $successMsg,
+            $this->nameMsgErrors => $errorMsg,
+            'msg'                => $hasErrors ? $errorMsg : $successMsg,
+            'errors'             => $errorMsg,
         ]);
     }
 

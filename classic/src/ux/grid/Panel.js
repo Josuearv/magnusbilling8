@@ -78,7 +78,7 @@ Ext.define('Ext.ux.grid.Panel', {
         loadMask: {
             msg: t('Loading...')
         },
-        emptyText: '<center class="grid-empty">' + t('No record found') + '</center>'
+        emptyText: '<div class="mb-empty-state"><i class="x-fa fa-inbox mb-empty-icon"></i><div class="mb-empty-title">' + t('No record found') + '</div><div class="mb-empty-desc">' + t('No records match your filter criteria or the database is currently empty.') + '</div></div>'
     },
     initComponent: function () {
         var me = this,
@@ -109,18 +109,32 @@ Ext.define('Ext.ux.grid.Panel', {
         if (me.module && !me.listeners) {
             me.listeners = {
                 selectionchange: 'onSelectionChange',
-                itemclick: 'onEdit'
+                itemclick: function (view, record, item, index, e) {
+                    var grid = this,
+                        ctrl = grid.lookupController && grid.lookupController();
+                    if (!grid.getSelectionModel().getSelection().length && e && e.getTarget && e.getTarget('.x-grid-row-checker')) {
+                        return;
+                    }
+                    if (ctrl && typeof ctrl.onEdit === 'function') {
+                        ctrl.onEdit.apply(ctrl, arguments);
+                    }
+                }
             };
         }
         if (me.allowSearch && !Ext.isEmpty(me.fieldSearch)) {
+            var rawSearchKey = me.fieldSearch.split('.').slice(-1)[0],
+                searchKeyCap = rawSearchKey.charAt(0).toUpperCase() + rawSearchKey.slice(1),
+                translatedSearchKey = (t(searchKeyCap) !== searchKeyCap ? t(searchKeyCap) : '') ||
+                    (t(rawSearchKey) !== rawSearchKey ? t(rawSearchKey) : searchKeyCap);
             me.tbar.push({
-                emptyText: t('Search') + ' ' + t(me.fieldSearch.split('\.').slice(-1)[0]),
+                emptyText: t('Search') + ' ' + translatedSearchKey,
                 xtype: 'searchfield',
                 fieldFilter: me.fieldSearch,
                 filterOnClick: me.filterFieldOnClick,
                 store: me.store,
                 comparison: me.comparisonfilter,
-                width: isMobileLayout ? 80 : 130
+                width: isMobileLayout ? 130 : 220,
+                minWidth: 160
             });
         }
         if (me.allowCreate) {

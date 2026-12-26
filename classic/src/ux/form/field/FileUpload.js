@@ -25,30 +25,28 @@ Ext.define('Ext.ux.form.field.FileUpload', {
     name: 'file',
     emptyText: t('Select file'),
     fieldLabel: t('File'),
-    buttonText: undefined,
-    maxSize: window.uploadFaxFilesizebites * 1000000,
+    buttonText: t('Browse'),
+    maxSize: (window.uploadFaxFilesizeBytes && parseInt(window.uploadFaxFilesizeBytes) > 0)
+        ? parseInt(window.uploadFaxFilesizeBytes)
+        : ((window.uploadFaxFilesizebites ? parseInt(window.uploadFaxFilesizebites) : 2) * 1048576),
     extAllowed: ['csv', 'ret'],
     titleTipInfo: t('Example'),
     titleWarning: t('Warning'),
     msgInvalidFile: t('File not allow'),
     msgInvalidSize: t('Max size file'),
-    childEls: ['browseButtonWrap', 'playButtonWrap'],
     buttonPlayMargin: 5,
     buttonConfig: {
-        glyph: icons.file
+        cls: 'mb-file-browse-btn'
     },
     triggers: {
-        filebutton: {
-            type: 'component',
-            hideOnReadOnly: false
-        },
         playbutton: {
-            type: 'component'
+            type: 'component',
+            hideOnReadOnly: true
         }
     },
     applyTriggers: function(triggers) {
         var me = this,
-            triggerCfg = (triggers || {}).playbutton;
+            triggerCfg = triggers && triggers.playbutton;
         if (triggerCfg) {
             triggerCfg.component = Ext.apply({
                 xtype: 'button',
@@ -62,85 +60,94 @@ Ext.define('Ext.ux.form.field.FileUpload', {
                 scope: me,
                 handler: me.playStop,
                 hidden: true
-            });
-            return me.callParent([triggers]);
+            }, triggerCfg.component || {});
         }
+        return me.callParent([triggers]);
     },
     onRender: function() {
-        var me = this,
-            button;
+        var me = this;
         me.isAudio = me.extAllowed.indexOf('wav') !== -1;
         me.formPanel = me.up('form');
-        me.formPanel.on('edit', me.onEditForm, me);
+        if (me.formPanel) {
+            me.formPanel.on('edit', me.onEditForm, me);
+        }
         me.callParent(arguments);
         me.triggerPlay = me.getTrigger('playbutton');
-        me.buttonPlay = me.triggerPlay.component;
-        // Ensure the trigger element is sized correctly upon render
-        me.triggerPlay.el.setWidth(me.buttonPlay.getEl().getWidth() + me.buttonPlay.getEl().getMargin('lr'));
-        if (Ext.isIE) {
-            me.buttonPlay.getEl().repaint();
+        if (me.triggerPlay && me.triggerPlay.component) {
+            me.buttonPlay = me.triggerPlay.component;
+            if (me.triggerPlay.el && me.buttonPlay.getEl()) {
+                me.triggerPlay.el.setWidth(me.buttonPlay.getEl().getWidth() + me.buttonPlay.getEl().getMargin('lr'));
+            }
         }
         me.initTipInfo();
     },
     reset: function() {
         var me = this;
-        if (!me.isAudio) {
-            return;
+        if (me.buttonPlay) {
+            me.buttonPlay.setIconCls('icon-play');
         }
-        if (me.audio && !me.audio.paused && me.audio.currentTime) {
-            me.audio.pause();
-            me.audio.currentTime = 0;
+        if (me.triggerPlay && me.triggerPlay.el) {
+            me.triggerPlay.el.setWidth(0);
         }
-        me.buttonPlay.setIconCls('icon-play');
-        me.triggerPlay.el.setWidth(0);
-        if (Ext.isIE) {
+        if (Ext.isIE && me.buttonPlay && me.buttonPlay.getEl()) {
             me.buttonPlay.getEl().repaint();
         }
         me.callParent(arguments);
     },
     onEditForm: function() {
         var me = this,
-            record = me.formPanel.getForm().getRecord(),
-            audio = record && record.get(me.name),
+            form = me.formPanel && me.formPanel.getForm(),
+            record = form && form.getRecord(),
+            audio = record ? record.get(me.name) : null,
             hasAudio = !Ext.isEmpty(audio);
         if (!me.isAudio) {
             return;
         }
-        if (me.audio && !me.audio.paused && me.audio.currentTime) {
-            me.audio.pause();
-            me.audio.currentTime = 0;
+        if (me.buttonPlay) {
+            me.buttonPlay.setIconCls('icon-play');
         }
-        me.buttonPlay.setIconCls('icon-play');
         if (hasAudio) {
-            me.audio = new Audio(audio);
-            me.audio.addEventListener('ended', Ext.bind(me.onEndAudio, me));
-            me.triggerPlay.el.setWidth(me.buttonPlay.el.getWidth() + me.buttonPlay.el.getMargin('lr'));
-            if (Ext.isIE) {
+            me.setRawValue(audio);
+            if (me.inputEl) {
+                me.inputEl.dom.value = audio;
+            }
+            if (me.triggerPlay && me.triggerPlay.el && me.buttonPlay && me.buttonPlay.el) {
+                me.triggerPlay.el.setWidth(me.buttonPlay.el.getWidth() + me.buttonPlay.el.getMargin('lr'));
+            }
+            if (Ext.isIE && me.buttonPlay && me.buttonPlay.getEl()) {
                 me.buttonPlay.getEl().repaint();
             }
         } else {
-            me.triggerPlay.el.setWidth(0);
-            if (Ext.isIE) {
+            me.setRawValue('');
+            if (me.inputEl) {
+                me.inputEl.dom.value = '';
+            }
+            if (me.triggerPlay && me.triggerPlay.el) {
+                me.triggerPlay.el.setWidth(0);
+            }
+            if (Ext.isIE && me.buttonPlay && me.buttonPlay.getEl()) {
                 me.buttonPlay.getEl().repaint();
             }
         }
-        me.buttonPlay.setVisible(hasAudio);
-        me.triggerPlay.setVisible(hasAudio);
+        if (me.buttonPlay) {
+            me.buttonPlay.setVisible(hasAudio);
+        }
+        if (me.triggerPlay) {
+            me.triggerPlay.setVisible(hasAudio);
+        }
     },
     onEndAudio: function() {
-        this.buttonPlay.setIconCls('icon-play');
-    },
-    getTriggerMarkup: function() {
-        var me = this,
-            btn = me.callParent(arguments),
-            play = '<td id="' + me.id + '-playButtonWrap" data-ref="playButtonWrap" role="presentation"></td>';
-        return btn + play;
+        if (this.buttonPlay) {
+            this.buttonPlay.setIconCls('icon-play');
+        }
     },
     playStop: function(btn) {
         var me = this,
-            isPlay = btn.iconCls === 'icon-play';
-        if (isPlay) {
-            url = 'index.php/playAudio/?audio=' + me.formPanel.getForm().getRecord().get(me.name);
+            form = me.formPanel && me.formPanel.getForm(),
+            record = form && form.getRecord(),
+            audio = (record && record.get(me.name)) ? record.get(me.name) : me.getRawValue();
+        if (audio) {
+            var url = 'index.php/playAudio/?audio=' + encodeURIComponent(audio);
             window.open(url, "_blank");
         }
     },
@@ -149,11 +156,15 @@ Ext.define('Ext.ux.form.field.FileUpload', {
         if (!me.htmlTipInfo) {
             return;
         }
+        var targetEl = (me.button && me.button.el) ? me.button.el : me.el;
+        if (!targetEl) {
+            return;
+        }
         me.tipInfoFile = Ext.create('Ext.tip.ToolTip', {
             html: me.htmlTipInfo,
             anchor: 'top',
             title: me.titleTipInfo,
-            target: me.button.el
+            target: targetEl
         });
     },
     onFileChange: function(btn, evt, value) {
@@ -172,7 +183,11 @@ Ext.define('Ext.ux.form.field.FileUpload', {
             return;
         }
         if (file.size > me.maxSize) {
-            Ext.ux.Alert.alert(me.titleWarning, me.msgInvalidSize + Ext.util.Format.fileSize(me.maxSize), 'warning');
+            Ext.ux.Alert.alert(
+                me.titleWarning,
+                me.msgInvalidSize + ': ' + Ext.util.Format.fileSize(file.size) + ' (Max: ' + Ext.util.Format.fileSize(me.maxSize) + ')',
+                'warning'
+            );
             me.reset();
             return;
         }

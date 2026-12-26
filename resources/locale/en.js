@@ -14,6 +14,9 @@
  * 2026
  */
 Locale.load({
+    'Please save the campaign first.': 'Please save the campaign first.',
+    'Error checking campaign': 'Error checking campaign.',
+    "Unable to start MagnusBilling. Reload the page or contact the administrator.": "Unable to start MagnusBilling. Reload the page or contact the administrator.",
     'Endpoint Details': 'Endpoint Details',
     "Invalid request parameters. Check the submitted values.": "Invalid request parameters. Check the submitted values.",
     "Access denied for module \"{module}\".": "Access denied for module \"{module}\".",
@@ -1801,4 +1804,9 @@ Locale.load({
     'Collection coverage': 'Collection coverage',
     'Collected configuration scopes': 'Collected configuration scopes',
     'Sanitized configuration hashes': 'Sanitized configuration hashes',
+    'Great to see you here': 'Great to see you here',
+    "Let's get you signed in. Enter your credentials to continue.": "Let's get you signed in. Enter your credentials to continue.",
+    'Sign In': 'Sign In',
+    'Forgot Password?': 'Forgot Password?',
+    'New here?': 'New here?',
 });

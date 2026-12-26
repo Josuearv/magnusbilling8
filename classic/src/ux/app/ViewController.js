@@ -32,7 +32,7 @@ Ext.define('Ext.ux.app.ViewController', {
     isSubmitForm: false,
     control: {
         'form field': {
-            keyup: 'onKeyUpField'
+            specialkey: 'onSpecialKeyField'
         }
     },
     msgConfirmation: 'Confirm delete',
@@ -257,7 +257,7 @@ Ext.define('Ext.ux.app.ViewController', {
             });
             if (!Ext.Object.getSize(valuesLot)) {
                 me.formPanel.setLoading(false);
-                btn.enable();
+                me.saveButton.enable();
                 return;
             }
             if (updateLotType === 'all') {
@@ -281,23 +281,26 @@ Ext.define('Ext.ux.app.ViewController', {
             Ext.Ajax.request({
                 url: me.store.getProxy().api.update,
                 params: paramsLot,
+                timeout: 120000,
                 scope: me,
                 success: function (response) {
-                    response = Ext.decode(response.responseText);
-                    if (response.success) {
-                        Ext.ux.Alert.alert(me.titleSuccess, t(response.msg), 'success');
+                    var res = Ext.decode(response.responseText, true) || {};
+                    var msg = res.msg || res.errors || me.msgSuccess;
+                    if (res.success) {
+                        Ext.ux.Alert.alert(me.titleSuccess, t(msg), 'success');
                         me.formPanel.fireEvent('aftersave', me.formPanel);
                     } else {
-                        Ext.ux.Alert.alert(me.titleError, t(response.msg), 'error');
+                        Ext.ux.Alert.alert(me.titleError, t(msg), 'error');
                     }
                     me.formPanel.setLoading(false);
                     me.saveButton.enable();
-                    me.updateLotButton.toggle(false);
+                    me.updateLotButton && me.updateLotButton.toggle(false);
                     me.store.load();
                 },
                 failure: function (response) {
-                    response = Ext.decode(response.responseText);
-                    Ext.ux.Alert.alert(me.titleError, t(response.msg), 'error');
+                    var res = (response && response.responseText && Ext.decode(response.responseText, true)) || {};
+                    var msg = res.msg || res.errors || (response && response.statusText) || 'Request failed';
+                    Ext.ux.Alert.alert(me.titleError, t(msg), 'error');
                     me.formPanel.setLoading(false);
                     me.saveButton.enable();
                 }
@@ -496,9 +499,10 @@ Ext.define('Ext.ux.app.ViewController', {
     },
     onImportCsv: function () {
         var me = this,
-            module = me.getView();
+            module = me.getView(),
+            modTitle = module.titleModule || module.title || me.titleReport || '';
         Ext.widget(module.module + 'importcsv', {
-            title: module.titleModule,
+            title: t('Import CSV') + (modTitle ? ' - ' + modTitle : ''),
             list: me.list
         });
     },
@@ -721,6 +725,11 @@ Ext.define('Ext.ux.app.ViewController', {
         var me = this,
             fieldFocus = me.formPanel.down('field[disabled=false]');
         fieldFocus && fieldFocus.focus(false, 10);
+    },
+    onSpecialKeyField: function (field, evt) {
+        if (evt.getKey() === evt.ENTER && field.xtype !== 'textarea') {
+            this.onSave();
+        }
     },
     onKeyUpField: function (field, evt) {
         if (evt.getKey() === evt.ENTER && field.xtype !== 'textarea') {

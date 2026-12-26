@@ -389,10 +389,8 @@
                             $paramsIn = implode(',', $paramsIn);
                             $condition .= " AND $field IN($paramsIn)";
                         } else {
-                            $value             = $value[0];
-                            $operatorSubSelect = isset($f->operatorSubSelect) ? $f->operatorSubSelect : '=';
-                            $subSelect         = "SELECT DISTINCT $f->fieldSubSelect FROM $f->tableRelated WHERE $f->fieldWhere $operatorSubSelect $value";
-                            $condition .= " AND $field IN($subSelect)";
+                            // A filter that names another table wrote its table, columns and value straight into the query.
+                            $this->sendError('Invalid call filter. Check its field and value.', [], 400);
                         }
                         break;
                     case 'notlist':
@@ -411,11 +409,8 @@
                                 $condition .= " AND $field NOT IN($paramsNotIn)";
                             }
                         } else {
-                            $value                          = $value[0];
-                            $operatorSubSelect              = isset($f->operatorSubSelect) ? $f->operatorSubSelect : '=';
-                            $this->paramsFilter[$paramName] = $value;
-                            $subSelect                      = "SELECT DISTINCT $f->fieldSubSelect FROM $f->tableRelated WHERE $f->fieldWhere $operatorSubSelect :$paramName";
-                            $condition .= " AND $field NOT IN($subSelect)";
+                            // A filter that names another table wrote its table, columns and value straight into the query.
+                            $this->sendError('Invalid call filter. Check its field and value.', [], 400);
                         }
                         break;
                 }
@@ -456,6 +451,26 @@
 
             $exposedFields = explode(',', $this->extraValues[$relationName]);
             return in_array($relatedField, $exposedFields, true);
+        }
+
+        public function beforeRead($values)
+        {
+            if (class_exists('CampaignAnalyticsService')) {
+                CampaignAnalyticsService::syncAllAnalyticsAndFailedCdr(3);
+            }
+            return parent::beforeRead($values);
+        }
+
+        public function readCountRecord()
+        {
+            $count = (int) parent::readCountRecord();
+            if ($count < 50000 && (!isset($_GET['filter']) || strlen($_GET['filter']) < 3) && Yii::app()->session['isAdmin'] == true) {
+                try {
+                    return (int) Yii::app()->db->createCommand('SELECT COUNT(*) FROM pkg_cdr_failed')->queryScalar();
+                } catch (Exception $e) {
+                }
+            }
+            return $count;
         }
 
         public function actionCallInfo()

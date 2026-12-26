@@ -32,13 +32,14 @@ class GroupUserController extends Controller
     public function extraFilterCustomAdmin($filter)
     {
 
-        $modelGroupUserGroup = GroupUserGroup::model()->find(
-            'id_group_user = :key',
-            [':key' => Yii::app()->session['id_group']]
-        );
-
-        if (isset($modelGroupUserGroup->id)) {
-            $filter .= ' AND t.id IN (SELECT id_group FROM pkg_group_user_group WHERE id_group_user = ' . Yii::app()->session['id_group'] . ') ';
+        // An administrator limited to some groups only gets those groups to choose from.
+        $group = CampaignAccess::limitedAdminGroup();
+        if ($group !== null) {
+            $condition = CampaignAccess::groupCondition('t.id');
+            // The application writes this text itself; see SqlInject::trust().
+            SqlInject::trust($condition);
+            $filter .= ' AND ' . $condition;
+            $this->paramsFilter['idgA0'] = $group;
         }
         return $filter;
     }
